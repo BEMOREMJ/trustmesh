@@ -1,0 +1,38 @@
+# TrustMesh Stage 01
+
+A credential-free foundation for an agent that buys one Nairobi market-location intelligence report. Python enforces a typed purchase policy, SQLite records one payment attempt per purchase, and a fixture exercises the workflow and recovery. The FastAPI service exposes `GET /health`. The TypeScript contract describes the future Concordium settlement adapter.
+
+## Windows 11 PowerShell
+
+Use Python 3.12. Download the source package, extract it, and enter the project directory. Verify the archive's SHA-256 against the Stage 01 handoff before extracting.
+
+```powershell
+Get-FileHash .\TrustMesh_Stage_01_Source.zip -Algorithm SHA256
+Expand-Archive .\TrustMesh_Stage_01_Source.zip -DestinationPath .\TrustMesh-Stage01
+Set-Location .\TrustMesh-Stage01\trustmesh-stage01
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m trustmesh.fixtures
+.\.venv\Scripts\python.exe -m uvicorn trustmesh.api:app --host 127.0.0.1 --port 8000
+```
+
+The virtual environment isolates dependencies. Calling its Python directly avoids changing PowerShell's script execution policy. The requirements pin the runtime and test dependencies. Pytest checks the purchase, denial, concurrency and recovery paths. The fixture uses a fresh temporary database and fixed clock. Its success and denial outcomes and report digest are repeatable. The generated attempt identifier and mock transaction identifier vary by run.
+
+From a second PowerShell window, `Invoke-RestMethod http://127.0.0.1:8000/health` should return `status=ok` and `mode=fixture`. Stop Uvicorn with Ctrl+C. For the TypeScript contract check, run `npm exec --yes --package typescript@5.9.3 -- tsc --strict --noEmit --target ES2022 contracts/settlement.ts` with Node installed.
+
+On Linux or macOS use `python3.12 -m venv .venv` and substitute `.venv/bin/python` for the virtual environment executable.
+
+## Where to look
+
+| Purpose | Path |
+| --- | --- |
+| Strict data models and adapter ports | `trustmesh/contracts.py` |
+| Authorization and identity binding | `trustmesh/policy.py` |
+| State transitions and recovery | `trustmesh/workflow.py` |
+| Reservations, attempts, receipts, fulfillment and events | `trustmesh/store.py` |
+| Offline rehearsal | `trustmesh/fixtures.py` |
+| Stage 03 signer interface | `contracts/settlement.ts` |
+| Verification | `tests/test_foundation.py` |
+
+The rehearsal sends no network requests and uses synthetic identities, receipts and report data. Keep the example environment values blank for the rehearsal. A production-facing purchase route requires authenticated owner policy configuration and the live adapters described in the Stage 01 handoff.
