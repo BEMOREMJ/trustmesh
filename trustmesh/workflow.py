@@ -4,7 +4,7 @@ from typing import Callable
 from uuid import uuid4
 
 from .contracts import (
-    Approval, DiscoveryPort, FulfillmentPort, Intent, PaymentPort, PaymentRequest,
+    Approval, DiscoveryPort, FulfillmentPort, IdentityRejected, Intent, PaymentPort, PaymentRequest,
     Policy, Provider, Quote, QuotePort, Receipt, Report, SponsorPolicy,
 )
 from .policy import denial_reason, digest, same_provider, verify_provider
@@ -50,15 +50,24 @@ class Workflow:
         provider = quote = request = None
         reason = "scope_denied"
         if policy.service == intent.service and policy.allowed_inputs == intent.inputs:
-            badge = self.discovery.discover()
-            provider = self.discovery.verify(badge)
+            try:
+                badge = self.discovery.discover()
+                provider = self.discovery.verify(badge)
+            except IdentityRejected:
+                provider = None
             reason = "invalid_provider"
-            if verify_provider(provider, badge):
+            if provider is not None and verify_provider(provider, badge):
                 quote = self.quotes.request_quote(provider, intent, self.clock())
                 reason = denial_reason(intent, provider, policy, quote, sponsor, approval, self.clock())
                 if reason is None:
-                    current = self.discovery.verify(badge)
-                    provider_unchanged = verify_provider(current, badge) and same_provider(provider, current)
+                    try:
+                        current = self.discovery.verify(badge)
+                    except IdentityRejected:
+                        current = None
+                    provider_unchanged = (
+                        current is not None and verify_provider(current, badge)
+                        and same_provider(provider, current)
+                    )
                     if provider_unchanged:
                         provider = current
                         reason = denial_reason(

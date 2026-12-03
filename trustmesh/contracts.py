@@ -50,6 +50,8 @@ class Provider(Record):
     finalized_block: Digest
     recipient: Identifier
     protocol: Literal["1.0"]
+    registry_owner: Identifier | None = None
+    card_uri: HttpUrl | None = None
 
 
 class Quote(Record):
@@ -125,6 +127,10 @@ class Report(Record):
 class DiscoveryPort(Protocol):
     def discover(self) -> str: ...
     def verify(self, badge: str) -> Provider: ...
+
+
+class IdentityRejected(Exception):
+    """Discovery or verification could not establish a usable identity."""
 
 
 class QuotePort(Protocol):
