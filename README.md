@@ -36,3 +36,13 @@ On Linux or macOS use `python3.12 -m venv .venv` and substitute `.venv/bin/pytho
 | Verification | `tests/test_foundation.py` |
 
 The rehearsal sends no network requests and uses synthetic identities, receipts and report data. Keep the example environment values blank for the rehearsal. A production-facing purchase route requires authenticated owner policy configuration and the live adapters described in the Stage 01 handoff.
+
+## Stage 03 payment checks
+
+From `contracts/payment`, run `npm ci` to install the original Stage 00 lockfile and `npm run dry` to exercise two unsigned 402 challenges on loopback. The challenge uses the expected Stage 02 recipient and a public fixture sponsor address. The provider fixture has no signing path.
+
+Run `node preflight.mjs BUYER_PUBLIC_ADDRESS SPONSOR_PUBLIC_ADDRESS` to read the three finalized Testnet account balances and estimate the sponsor fee for the unsigned native CCD transfer. The estimate uses the pinned SDK transaction shape and the same finalized block's fee parameters. This check needs public addresses only. The preflight estimate still needs a live signing-boundary fee check against the owner-approved maximum.
+
+`trustmesh/settlement.py` claims a durable attempt before calling a signing adapter and persists the full block-item hash candidate before its broadcast callback. Once the callback returns, the node's hash takes priority. The independent reader in `contracts/payment/finalized.mjs` can query a public transaction hash without signing. The workflow still verifies the finalized transfer fields and rejects cross-purchase use of a receipt.
+
+The funded signing adapter and protected release route still need integration. Keep the facilitator private and run `npm audit --omit=dev` against the locked tree from an npm-connected session. The Stage 00 lockfile includes the `uuid` advisory GHSA-w5hq-g745-h8pq.
