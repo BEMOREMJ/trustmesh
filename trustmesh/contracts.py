@@ -137,6 +137,10 @@ class QuotePort(Protocol):
     def request_quote(self, provider: Provider, intent: Intent, now: int) -> Quote: ...
 
 
+class PaymentNotSubmitted(Exception):
+    """The payment adapter rejected the attempt before signing or submitting."""
+
+
 class PaymentPort(Protocol):
     def submit(self, request: PaymentRequest) -> Receipt: ...
     def reconcile(self, request: PaymentRequest) -> Receipt | None: ...

@@ -4,7 +4,7 @@ from typing import Callable
 from uuid import uuid4
 
 from .contracts import (
-    Approval, DiscoveryPort, FulfillmentPort, IdentityRejected, Intent, PaymentPort, PaymentRequest,
+    Approval, DiscoveryPort, FulfillmentPort, IdentityRejected, Intent, PaymentNotSubmitted, PaymentPort, PaymentRequest,
     Policy, Provider, Quote, QuotePort, Receipt, Report, SponsorPolicy,
 )
 from .policy import denial_reason, digest, same_provider, verify_provider
@@ -117,6 +117,14 @@ class Workflow:
         if request:
             try:
                 receipt = self.payment.submit(request)
+            except PaymentNotSubmitted:
+                with self.store.transaction() as db:
+                    db.execute(
+                        "UPDATE purchases SET state = 'rejected', reason = ? WHERE id = ?",
+                        ("payment_preflight_rejected", purchase_id),
+                    )
+                    self.store.event(db, purchase_id, "payment", "payment_preflight_rejected")
+                    return self._result(self.store.result(db, purchase_id))
             except TimeoutError:
                 return self._record_pending(purchase_id, "submission_unknown")
             if not self._accept_receipt(request, receipt):
