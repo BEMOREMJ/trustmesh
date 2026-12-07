@@ -17,7 +17,7 @@ NODE_READER = Path(__file__).resolve().parent.parent / "contracts" / "registry-r
 
 
 def decode_agent_view(raw: bytes, finalized_block: str) -> FinalizedAgent:
-    """Decode the CIS-8004 AgentView for a native-only registration."""
+    """Decode the standard and deployed Testnet AgentView formats."""
     stream = BytesIO(raw)
 
     def read(count: int) -> bytes:
@@ -40,7 +40,11 @@ def decode_agent_view(raw: bytes, finalized_block: str) -> FinalizedAgent:
     def account() -> str:
         return base58check(b"\x01" + read(32))
 
-    if number(1) != 8:
+    first_byte = number(1)
+    # Public Testnet responses prefix a present view with 1 and append metadata.
+    wrapped_testnet_view = first_byte == 1
+    token_length = number(1) if wrapped_testnet_view else first_byte
+    if token_length != 8:
         raise ValueError("invalid AgentView token length")
     token = number(8)
     owner = account()
@@ -57,6 +61,10 @@ def decode_agent_view(raw: bytes, finalized_block: str) -> FinalizedAgent:
         read(8)  # Revocation timestamp.
     if option():
         string()  # Revocation reason.
+    if wrapped_testnet_view:
+        for _ in range(number(4)):
+            string()  # Metadata key.
+            read(number(4))  # Metadata value.
     if stream.read(1):
         raise ValueError("unexpected data after AgentView")
 

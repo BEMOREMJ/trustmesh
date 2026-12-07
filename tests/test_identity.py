@@ -189,3 +189,66 @@ def test_node_bridge_requires_testnet_genesis(agent_view_bytes, monkeypatch):
     proof["genesis"] = "0" * 64
     with pytest.raises(IdentityRejected):
         read_finalized_agent(15, "node.example:20000")
+
+# Public Concordium Testnet responses captured at finalized height 51,802,021.
+TESTNET_CAPTURE_BLOCK = "97d1db23a458b5f06ed5be60c13da6b665fb990e6578d723caa55aefbefd52f3"
+
+
+@pytest.mark.parametrize(
+    "raw_hex, token_id, status, address, card_uri, digest, rejection",
+    [
+        pytest.param(
+            "01085f050000000000006449374d42bafe4aa68c67000c072930ee5641c774109f44e193089ddf95506c01"
+            "6600000068747470733a2f2f7261772e67697468756275736572636f6e74656e742e636f6d2f64616e6965"
+            "6c783264343134342f76657269666965642d6167656e742d657363726f772f6d61696e2f63617264732f72"
+            "65766f6361626c652d73656c6c65722e6a736f6e0122cc6b6cc0ec9d3e280850ce1e41a98778ab899caee5"
+            "0074d352d46e3a9a48e100016449374d42bafe4aa68c67000c072930ee5641c774109f44e193089ddf9550"
+            "6c003f81ddfda1010000000000000000",
+            1375, "active", "3hurAcgoAiabk9VR5FqNaUySxW739FG2PcwnmWuhHp8D6jgNFY",
+            "https://raw.githubusercontent.com/danielx2d4144/verified-agent-escrow/main/cards/revocable-seller.json",
+            "22cc6b6cc0ec9d3e280850ce1e41a98778ab899caee50074d352d46e3a9a48e1",
+            "anchored card URL is outside its configured origin or release path",
+            id="active-with-card",
+        ),
+        pytest.param(
+            "01082c00000000000000f6a94b9d00ce7c81e32808f956b41ac36e0aedfaf013cbdc6981a37b1371cbec00"
+            "000001f6a94b9d00ce7c81e32808f956b41ac36e0aedfaf013cbdc6981a37b1371cbec016ae933b99e0100"
+            "0001ca288fb99e010000010f000000746573746e657420636c65616e75700200000005000000746f706963"
+            "0a000000746563686e6f6c6f6779080000006167656e745f69640d00000070726f62652d746563682d3031",
+            44, "revoked", "4pNotsG1UCNQzNMPX19wdL9neufpBG3DwAdQSuuvY2mk9AcVi4", None, None,
+            "finalized Registry binding failed",
+            id="revoked-with-metadata",
+        ),
+    ],
+)
+def test_captured_testnet_view_passes_registry_read_and_preserves_provider_pins(
+    raw_hex, token_id, status, address, card_uri, digest, rejection, monkeypatch,
+):
+    import json
+    import subprocess
+
+    proof = {"genesis": TESTNET_GENESIS, "finalized_block": TESTNET_CAPTURE_BLOCK, "agent_view_hex": raw_hex}
+
+    def run(command, **kwargs):
+        assert command[2] == str(token_id)
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(proof).encode())
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(identity, "fetch_bytes", lambda *args: pytest.fail("unexpected card fetch"))
+    record = read_finalized_agent(token_id)
+    assert (record.token_id, record.status, record.finalized_block) == (token_id, status, TESTNET_CAPTURE_BLOCK)
+    assert record.owner == record.recipient == address
+    assert record.card_uri == (HttpUrl(card_uri) if card_uri else None)
+    assert record.card_sha256 == digest
+
+    pin = IdentityPin(token_id=token_id, provider_origin=HttpUrl("https://raw.githubusercontent.com"),
+                      owner=address, recipient=address)
+    with pytest.raises(IdentityRejected, match=rejection):
+        ConcordiumDiscovery(pin, read_finalized_agent).verify(badge_for(token_id))
+
+
+def test_wrapped_testnet_view_rejects_missing_or_malformed_metadata(agent_view_bytes):
+    wrapped = b"\x01" + agent_view_bytes + b"\x00" * 4
+    for malformed in (b"\x00", wrapped[:-1], wrapped + b"\x00", wrapped[:-4] + b"\x01\x00\x00\x00"):
+        with pytest.raises(ValueError):
+            decode_agent_view(malformed, TESTNET_CAPTURE_BLOCK)
