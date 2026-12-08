@@ -80,7 +80,17 @@ async function run() {
   log('exact_verify', { valid: verification.isValid });
   requireValue(verification.isValid && verification.payer === payer);
   context.armed = true;
-  const result = await facilitator.settle(payload, terms);
+  context.sponsorPhase = 'facilitator_verification';
+  let result;
+  try {
+    result = await facilitator.settle(payload, terms);
+  } catch (error) {
+    log('facilitator_failed', { phase: context.sponsorPhase });
+    throw error;
+  }
+  if (!result.success) {
+    log('facilitator_failed', { phase: context.sponsorPhase });
+  }
   requireValue(result.success && result.payer === payer && result.network === network
     && result.transaction === context.finalizedHash);
   log('facilitator_settle', { success: true, hash: result.transaction });

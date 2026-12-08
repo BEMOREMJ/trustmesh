@@ -270,20 +270,28 @@ export function safeSponsor(node, roles, context) {
   return {
     ...delegate,
     async addSponsorSignature(signed) {
+      context.sponsorPhase = 'pre_sponsor_fee_check';
       await verifyFee(node, roles, context, signed);
-      return delegate.addSponsorSignature(signed);
+      context.sponsorPhase = 'add_sponsor_signature';
+      const sponsored = await delegate.addSponsorSignature(signed);
+      context.sponsorPhase = 'sponsor_signature_added';
+      return sponsored;
     },
     async submitTransaction(signed) {
+      context.sponsorPhase = 'pre_broadcast_guard';
       requireCheck(context.armed && !attempted, 'Only one submission is allowed.');
       attempted = true;
       const signable = Transaction.signableFromJSON(signed);
+      context.sponsorPhase = 'pre_broadcast_fee_check';
       const sponsorAccount = await verifyFee(node, roles, context, signed);
+      context.sponsorPhase = 'sponsor_signature_verification';
       const sponsorValid = await Transaction.verifySignature(signable, signable.signatures.sponsor, sponsorAccount);
       log('sponsor_signature_check', { valid: sponsorValid, purchaseId: context.purchaseId });
       requireCheck(sponsorValid, 'Sponsor signature failed local verification.');
       const finalized = Transaction.finalize(signable);
       const hash = createHash('sha256').update(Transaction.serializeBlockItem(finalized)).digest('hex');
       log('submission_candidate', { purchaseId: context.purchaseId, hash, explorer: getExplorerTxUrl(network, hash) });
+      context.sponsorPhase = 'broadcast_started';
       const clock = performance.now();
       const returned = await delegate.submitTransaction(signed);
       log('node_submission_accepted', { hash: returned, purchaseId: context.purchaseId,
@@ -292,6 +300,7 @@ export function safeSponsor(node, roles, context) {
       return returned;
     },
     async waitForFinalization(hash, timeout) {
+      context.sponsorPhase = 'finality_check';
       const clock = performance.now();
       const result = await delegate.waitForFinalization(hash, timeout);
       const independent = await summarizeFinalized(node, hash, roles, context);
