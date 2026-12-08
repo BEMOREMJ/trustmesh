@@ -4,16 +4,18 @@ import os
 import re
 from pathlib import Path
 from secrets import compare_digest
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import HttpUrl
 
-from .contracts import NETWORK, SERVICE
+from .contracts import Intent, NETWORK, SERVICE
 from .identity import (
     BADGE_EXTENSION, CIS8_INDEX, DISCOVERY_ORIGIN, MAX_RESPONSE_BYTES, REGISTRY_INDEX, RPC_PATH,
     IdentityPin, badge_for, clean_https, require_card_binding,
 )
+from .purchase_api import PurchaseAPI, configured_purchases
+from .x402 import _unique_object
 
 WELL_KNOWN = "/.well-known/agent-card.json"
 PROBE_MESSAGE = f"Describe skill {SERVICE}"
@@ -65,7 +67,9 @@ def render_card(pin: IdentityPin) -> bytes:
     return raw
 
 
-def create_app(cards: Path, current_digest: str | None, token: str | None) -> FastAPI:
+def create_app(
+    cards: Path, current_digest: str | None, token: str | None, purchases: PurchaseAPI | None = None,
+) -> FastAPI:
     app = FastAPI(title="TrustMesh provider", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.get("/health")
@@ -91,11 +95,22 @@ def create_app(cards: Path, current_digest: str | None, token: str | None) -> Fa
         response.headers["Cache-Control"] = "no-cache"
         return response
 
-    @app.post(RPC_PATH)
-    async def rpc(request: Request):
+    def require_buyer(request: Request) -> None:
         supplied = request.headers.get("Authorization", "").encode("utf-8")
         if not token or not compare_digest(supplied, f"Bearer {token}".encode("utf-8")):
             raise HTTPException(status_code=401, headers={"WWW-Authenticate": "Bearer"})
+
+    if purchases is not None:
+        @app.get("/v1/purchases/{purchase_id}/report")
+        def report(purchase_id: UUID, request: Request) -> Response:
+            require_buyer(request)
+            if "payment-signature" in request.headers:
+                raise HTTPException(status_code=503, detail="Settlement unavailable")
+            return purchases.challenge(purchase_id)
+
+    @app.post(RPC_PATH)
+    async def rpc(request: Request):
+        require_buyer(request)
         if request.headers.get("A2A-Version", "1.0") != "1.0":
             raise HTTPException(status_code=400, detail="Supported A2A version is 1.0")
         body = bytearray()
@@ -104,7 +119,7 @@ def create_app(cards: Path, current_digest: str | None, token: str | None) -> Fa
                 raise HTTPException(status_code=413)
             body.extend(chunk)
         try:
-            value = json.loads(body)
+            value = json.loads(body, object_pairs_hook=_unique_object)
         except (ValueError, RecursionError):
             return rpc_error(None, -32700, "Parse error")
         if not isinstance(value, dict) or value.get("jsonrpc") != "2.0" or type(value.get("id")) not in (str, int):
@@ -116,16 +131,35 @@ def create_app(cards: Path, current_digest: str | None, token: str | None) -> Fa
             message = value["params"]["message"]
             valid = (
                 message["role"] == "ROLE_USER" and isinstance(message["messageId"], str)
-                and bool(message["messageId"]) and message["parts"] == [{"text": PROBE_MESSAGE}]
+                and 0 < len(message["messageId"]) <= 100
+                and isinstance(message["parts"], list) and len(message["parts"]) == 1
             )
         except (KeyError, TypeError):
             valid = False
         if not valid:
-            return rpc_error(request_id, -32602, "Expected a Westlands skill description request")
+            return rpc_error(request_id, -32602, "Expected one Westlands skill request")
+        parts = message["parts"]
+        context_id = str(uuid4())
+        if parts == [{"text": PROBE_MESSAGE}]:
+            answer = {"text": "The Nairobi market location skill covers one synthetic Westlands cafe location report."}
+        else:
+            try:
+                part = parts[0]
+                if (
+                    purchases is None or set(message) != {"role", "messageId", "parts"}
+                    or not isinstance(part, dict) or set(part) != {"data"}
+                    or not isinstance(part["data"], dict) or set(part["data"]) != {"kind", "intent"}
+                    or part["data"]["kind"] != "trustmesh.request_quote.v1"
+                ):
+                    raise ValueError("invalid request")
+                intent = Intent.model_validate_json(json.dumps(part["data"]["intent"]))
+                offer = purchases.quote(intent)
+            except (ValueError, TypeError, KeyError):
+                return rpc_error(request_id, -32602, "Quote request rejected")
+            context_id = str(intent.purchase_id)
+            answer = {"data": offer.model_dump(mode="json")}
         return {"jsonrpc": "2.0", "id": request_id, "result": {"message": {
-            "messageId": str(uuid4()), "role": "ROLE_AGENT", "parts": [{
-                "text": "The Nairobi market location skill covers one synthetic Westlands cafe location report.",
-            }],
+            "messageId": str(uuid4()), "contextId": context_id, "role": "ROLE_AGENT", "parts": [answer],
         }}}
 
     return app
@@ -135,11 +169,14 @@ def rpc_error(request_id: str | int | None, code: int, message: str) -> dict:
     return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
 
 
-app = create_app(
-    Path(os.environ.get("TRUSTMESH_CARD_DIRECTORY", "cards")),
-    os.environ.get("TRUSTMESH_CARD_DIGEST"),
-    os.environ.get("TRUSTMESH_PROVIDER_TOKEN"),
-)
+def configured_app() -> FastAPI:
+    digest = os.environ.get("TRUSTMESH_CARD_DIGEST")
+    token = os.environ.get("TRUSTMESH_PROVIDER_TOKEN")
+    return create_app(Path(os.environ.get("TRUSTMESH_CARD_DIRECTORY", "cards")),
+                      digest, token, configured_purchases(digest, token))
+
+
+app = configured_app()
 
 
 def main() -> None:

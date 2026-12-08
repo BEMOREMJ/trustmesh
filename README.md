@@ -46,3 +46,39 @@ Run `node preflight.mjs BUYER_PUBLIC_ADDRESS SPONSOR_PUBLIC_ADDRESS` to read the
 `trustmesh/settlement.py` claims a durable attempt before calling a signing adapter and persists the full block-item hash candidate before its broadcast callback. Once the callback returns, the node's hash takes priority. The independent reader in `contracts/payment/finalized.mjs` can query a public transaction hash without signing. The workflow still verifies the finalized transfer fields and rejects cross-purchase use of a receipt.
 
 The bounded Stage 03 signing fixture and authenticated report route run on loopback. Run the owner launcher in Git Bash with bash contracts/payment/run-stage03.sh from the repository root. If the result is unclear, use node contracts/payment/stage03.mjs reconcile to read the saved attempt and recover any finalized report without signing. The live Render payment route remains outstanding. Keep the facilitator private and run `npm audit --omit=dev` against the locked tree from an npm-connected session. The Stage 00 lockfile includes the `uuid` advisory GHSA-w5hq-g745-h8pq.
+
+## Stage 04 unpaid review
+
+The provider adds a typed quote request to the existing authenticated A2A 1.0
+`SendMessage` endpoint. It issues one immutable quote per purchase ID and stores
+it in SQLite. The authenticated report URL emits x402 v2 payment requirements
+for native CCD. This release is an unpaid review. A request carrying a
+`PAYMENT-SIGNATURE` receives HTTP 503 until the hosted settlement adapter exists.
+
+Enable the routes only with the existing Stage 02 card bytes, card digest and
+provider bearer configured. Set `TRUSTMESH_PROVIDER_DB` to an absolute SQLite
+file path on a **confirmed persistent disk mount** and keep the existing ASGI
+entry point `trustmesh.provider:app`. The public Agent Card is the original
+identity release and advertises skill discovery. Its x402 capability flag
+remains as anchored. Changing its bytes requires a separately verified
+release and owner approval.
+
+From the repository root on the connected owner machine:
+
+```bash
+python -m pytest -q
+node --test contracts/payment/stage03.test.mjs
+python -m trustmesh.stage04 --verify-revoked
+python -m trustmesh.stage04
+```
+
+The first command tests the Python workflow and the local HTTP adapter.
+The second runs Stage 03's fee-guard fixtures. The third reads finalized
+Testnet token 44 and checks it has revoked status. The fourth prompts for the
+existing provider bearer privately and uses the registry service's existing
+REST mirror of the MCP lookup, the finalized node and card verifier, the
+hosted A2A endpoint and the same-origin unpaid report URL. It prints the
+correlation IDs, quote digest, refreshed identity block and challenge terms.
+It requires explicit approval for a future purchase and has no signer.
+Install the registry node reader's locked dependencies using the Stage 02
+instructions, or point `--registry-reader` at the verified existing reader.

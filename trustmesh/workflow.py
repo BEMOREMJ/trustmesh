@@ -15,6 +15,20 @@ class DeliveryUnavailable(Exception):
     pass
 
 
+class QuoteUnavailable(Exception):
+    pass
+
+
+def verified_quote(
+    discovery: DiscoveryPort, quotes: QuotePort, intent: Intent, clock: Callable[[], int],
+) -> tuple[Provider, Quote]:
+    badge = discovery.discover()
+    provider = discovery.verify(badge)
+    if not verify_provider(provider, badge):
+        raise IdentityRejected("provider did not pass policy verification")
+    return provider, quotes.request_quote(provider, intent, clock())
+
+
 @dataclass(frozen=True)
 class Result:
     state: str
@@ -51,13 +65,13 @@ class Workflow:
         reason = "scope_denied"
         if policy.service == intent.service and policy.allowed_inputs == intent.inputs:
             try:
-                badge = self.discovery.discover()
-                provider = self.discovery.verify(badge)
+                provider, quote = verified_quote(self.discovery, self.quotes, intent, self.clock)
             except IdentityRejected:
-                provider = None
-            reason = "invalid_provider"
-            if provider is not None and verify_provider(provider, badge):
-                quote = self.quotes.request_quote(provider, intent, self.clock())
+                reason = "invalid_provider"
+            except QuoteUnavailable:
+                reason = "quote_unavailable"
+            if quote is not None:
+                badge = provider.badge
                 reason = denial_reason(intent, provider, policy, quote, sponsor, approval, self.clock())
                 if reason is None:
                     try:
