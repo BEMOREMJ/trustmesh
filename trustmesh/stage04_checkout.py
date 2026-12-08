@@ -124,11 +124,27 @@ def fee_preview(max_fee: int) -> dict:
     try:
         result = subprocess.run(
             ["node", str(PAYMENT_READER.with_name("preflight.mjs")), PAYER, SPONSOR, str(max_fee)],
-            text=True, capture_output=True, timeout=15, check=True,
+            text=True, capture_output=True, timeout=22,
         )
-        return json.loads(result.stdout)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        raise SystemExit("Read-only fee preflight failed or the estimate exceeded the approved fee cap.") from None
+    except subprocess.TimeoutExpired:
+        raise SystemExit("Read-only fee preflight timed out before signing.") from None
+    except OSError:
+        raise SystemExit("Could not start the read-only fee preflight.") from None
+    try:
+        report = json.loads(result.stdout)
+    except ValueError:
+        detail = next((line for line in result.stderr.splitlines()
+                       if line.startswith("Read-only preflight failed: ")), None)
+        raise SystemExit(detail or "Read-only fee preflight returned no estimate.") from None
+    if not isinstance(report, dict):
+        raise SystemExit("Read-only fee preflight returned an invalid estimate.")
+    if report.get("underFeeLimit") is False:
+        raise SystemExit("Read-only fee estimate exceeded the approved cap.")
+    if report.get("balancesCoverEstimate") is False:
+        raise SystemExit("Read-only fee preflight found insufficient funds.")
+    if result.returncode or report.get("underFeeLimit") is not True or report.get("balancesCoverEstimate") is not True:
+        raise SystemExit("Read-only fee preflight did not verify the approved limits.")
+    return report
 
 
 def main() -> None:
