@@ -68,7 +68,7 @@ function parseRoles() {
   requireCheck(new Set(Object.values(roles)).size === 3, 'Buyer, provider and sponsor must be distinct accounts.');
   return roles;
 }
-function chain() {
+export function chain() {
   return new ConcordiumGRPCNodeClient(host, port, credentials.createSsl(), { timeout: 12000 });
 }
 async function verifyNetwork(node) {
@@ -77,7 +77,7 @@ async function verifyNetwork(node) {
   requireCheck(BlockHash.toHexString(info.genesisBlock) === genesis, 'Testnet genesis mismatch.');
   return info;
 }
-async function checkAccounts(node, roles) {
+export async function checkAccounts(node, roles) {
   const info = await verifyNetwork(node);
   phase = 'testnet account checks';
   const accounts = Object.fromEntries(await Promise.all(Object.entries(roles).map(async ([role, address]) => {
@@ -103,7 +103,7 @@ async function checkAccounts(node, roles) {
   requireCheck(BigInt(available.sponsor) > 0n, 'Sponsor needs test CCD to pay the fee.');
   return accounts;
 }
-function basicSigner(role) {
+export function basicSigner(role) {
   const keyName = 'TRUSTMESH_' + role.toUpperCase() + '_SIGN_KEY';
   const key = process.env[keyName];
   delete process.env[keyName];
@@ -208,7 +208,7 @@ async function unpaidChallenge(roles, context) {
   record('unpaid_402', { status: 402, purchaseId: context.purchaseId, terms: challenge.accepts[0] });
   return challenge;
 }
-async function summarizeFinalized(node, hash, roles) {
+async function summarizeFinalized(node, hash, roles, context = {}) {
   const result = await node.getBlockItemStatus(TransactionHash.fromHexString(hash));
   const summary = result?.outcome?.summary;
   if (result?.status !== 'finalized') {
@@ -216,9 +216,9 @@ async function summarizeFinalized(node, hash, roles) {
   }
   const successful = summary?.transactionType === 'transfer'
     && summary.sender?.toString() === roles.buyer && summary.transfer?.to?.toString() === roles.provider
-    && CcdAmount.toMicroCcd(summary.transfer.amount).toString() === amount
+    && CcdAmount.toMicroCcd(summary.transfer.amount).toString() === (context.amount ?? amount)
     && summary.sponsor?.sponsor?.toString() === roles.sponsor
-    && CcdAmount.toMicroCcd(summary.sponsor.cost) <= feeLimit;
+    && CcdAmount.toMicroCcd(summary.sponsor.cost) <= (context.feeLimit ?? feeLimit);
   return {
     hash, status: 'finalized', successful, network, explorer: getExplorerTxUrl(network, hash),
     block: result.outcome.blockHash.toString(), type: summary?.transactionType,
@@ -230,6 +230,8 @@ async function summarizeFinalized(node, hash, roles) {
   };
 }
 export async function verifyFee(node, roles, context, signed) {
+  const cap = context.feeLimit ?? feeLimit;
+  const log = context.log ?? record;
   const transaction = Transaction.signableFromJSON(signed);
   const { header, payload } = transaction;
   const now = BigInt(Math.floor(Date.now() / 1_000));
@@ -238,7 +240,7 @@ export async function verifyFee(node, roles, context, signed) {
     && header.numSignatures === 1n && header.sponsor.numSignatures === 1n
     && header.expiry.expiryEpochSeconds > now && header.expiry.expiryEpochSeconds <= BigInt(context.expiresAt)
     && payload.type === AccountTransactionType.Transfer && payload.toAddress.toString() === roles.provider
-    && CcdAmount.toMicroCcd(payload.amount).toString() === amount, 'Signed native transfer differs from authorized terms.');
+    && CcdAmount.toMicroCcd(payload.amount).toString() === (context.amount ?? amount), 'Signed native transfer differs from authorized terms.');
   const info = await verifyNetwork(node);
   const block = info.bestBlock;
   const energy = Transaction.getEnergyCost(transaction);
@@ -252,14 +254,15 @@ export async function verifyFee(node, roles, context, signed) {
   }
   requireCheck(header.expiry.expiryEpochSeconds > BigInt(Math.floor(Date.now() / 1_000)), 'Signed transaction expired during fee verification.');
   const fee = BigInt(CcdAmount.toMicroCcd(convertEnergyToMicroCcd(energy, params)));
-  requireCheck(fee > 0n && fee <= feeLimit && CcdAmount.toMicroCcd(sponsorAccount.accountAvailableBalance) >= fee,
+  requireCheck(fee > 0n && fee <= cap && CcdAmount.toMicroCcd(sponsorAccount.accountAvailableBalance) >= fee,
     'Estimated sponsor fee exceeds the cap or available balance.');
-  record('sponsor_fee_guard', { feeMicroCCD: fee.toString(), limitMicroCCD: feeLimit.toString(),
+  log('sponsor_fee_guard', { feeMicroCCD: fee.toString(), limitMicroCCD: cap.toString(),
     energy: energy.value.toString(), block: BlockHash.toHexString(block) });
   return sponsorAccount;
 }
 
-function safeSponsor(node, roles, context) {
+export function safeSponsor(node, roles, context) {
+  const log = context.log ?? record;
   const delegate = toConcordiumFacilitatorSigner(roles.sponsor, basicSigner('sponsor'), {
     host, port, useTls: true, network,
   });
@@ -276,14 +279,14 @@ function safeSponsor(node, roles, context) {
       const signable = Transaction.signableFromJSON(signed);
       const sponsorAccount = await verifyFee(node, roles, context, signed);
       const sponsorValid = await Transaction.verifySignature(signable, signable.signatures.sponsor, sponsorAccount);
-      record('sponsor_signature_check', { valid: sponsorValid, purchaseId: context.purchaseId });
+      log('sponsor_signature_check', { valid: sponsorValid, purchaseId: context.purchaseId });
       requireCheck(sponsorValid, 'Sponsor signature failed local verification.');
       const finalized = Transaction.finalize(signable);
       const hash = createHash('sha256').update(Transaction.serializeBlockItem(finalized)).digest('hex');
-      record('submission_candidate', { purchaseId: context.purchaseId, hash, explorer: getExplorerTxUrl(network, hash) });
+      log('submission_candidate', { purchaseId: context.purchaseId, hash, explorer: getExplorerTxUrl(network, hash) });
       const clock = performance.now();
       const returned = await delegate.submitTransaction(signed);
-      record('node_submission_accepted', { hash: returned, purchaseId: context.purchaseId,
+      log('node_submission_accepted', { hash: returned, purchaseId: context.purchaseId,
         candidateMatches: hash === returned, tookMs: Math.round(performance.now() - clock) });
       requireCheck(hash === returned, 'Transaction hash mismatch. Reconcile using the node hash.');
       return returned;
@@ -291,8 +294,8 @@ function safeSponsor(node, roles, context) {
     async waitForFinalization(hash, timeout) {
       const clock = performance.now();
       const result = await delegate.waitForFinalization(hash, timeout);
-      const independent = await summarizeFinalized(node, hash, roles);
-      record('node_finalization', { ...independent, tookMs: Math.round(performance.now() - clock) });
+      const independent = await summarizeFinalized(node, hash, roles, context);
+      log('node_finalization', { ...independent, tookMs: Math.round(performance.now() - clock) });
       requireCheck(independent.successful === true, 'Finalized transfer did not match the approved purchase.');
       context.finalizedHash = hash;
       return result;

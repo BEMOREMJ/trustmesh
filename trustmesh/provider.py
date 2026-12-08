@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 import os
@@ -7,14 +8,18 @@ from secrets import compare_digest
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import HttpUrl
+from starlette.concurrency import run_in_threadpool
 
 from .contracts import Intent, NETWORK, SERVICE
 from .identity import (
     BADGE_EXTENSION, CIS8_INDEX, DISCOVERY_ORIGIN, MAX_RESPONSE_BYTES, REGISTRY_INDEX, RPC_PATH,
     IdentityPin, badge_for, clean_https, require_card_binding,
 )
-from .purchase_api import PurchaseAPI, configured_purchases
+from .concordium_settlement import ConcordiumSettlementNode
+from .provider_settlement import Confirmation, ProviderSettlement
+from .purchase_api import PAYER, PurchaseAPI, configured_purchases
 from .x402 import _unique_object
 
 WELL_KNOWN = "/.well-known/agent-card.json"
@@ -69,6 +74,7 @@ def render_card(pin: IdentityPin) -> bytes:
 
 def create_app(
     cards: Path, current_digest: str | None, token: str | None, purchases: PurchaseAPI | None = None,
+    settlement: ProviderSettlement | None = None, confirmation_token: str | None = None,
 ) -> FastAPI:
     app = FastAPI(title="TrustMesh provider", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -95,22 +101,58 @@ def create_app(
         response.headers["Cache-Control"] = "no-cache"
         return response
 
-    def require_buyer(request: Request) -> None:
+    def require_token(request: Request, expected: str | None) -> None:
         supplied = request.headers.get("Authorization", "").encode("utf-8")
-        if not token or not compare_digest(supplied, f"Bearer {token}".encode("utf-8")):
+        if not expected or not compare_digest(supplied, f"Bearer {expected}".encode("utf-8")):
             raise HTTPException(status_code=401, headers={"WWW-Authenticate": "Bearer"})
 
     if purchases is not None:
         @app.get("/v1/purchases/{purchase_id}/report")
         def report(purchase_id: UUID, request: Request) -> Response:
-            require_buyer(request)
-            if "payment-signature" in request.headers:
+            require_token(request, token)
+            signatures = request.headers.getlist("payment-signature")
+            if signatures and settlement is None:
                 raise HTTPException(status_code=503, detail="Settlement unavailable")
-            return purchases.challenge(purchase_id)
+            if len(signatures) > 1:
+                raise HTTPException(status_code=400, detail="Expected one payment signature")
+            if settlement is not None:
+                if signatures:
+                    fingerprint = settlement.reserve(purchase_id, signatures[0])
+                delivery = settlement.delivery(purchase_id)
+                if delivery is not None:
+                    response = {"success": True, "network": NETWORK, "payer": PAYER,
+                                "transaction": delivery.transaction}
+                    return JSONResponse(delivery.model_dump(mode="json"), headers={
+                        "Cache-Control": "no-store",
+                        "PAYMENT-RESPONSE": base64.b64encode(json.dumps(response).encode()).decode(),
+                    })
+                if signatures:
+                    return JSONResponse({"payload_sha256": fingerprint}, status_code=202,
+                                        headers={"Cache-Control": "no-store"})
+            response = purchases.challenge(purchase_id)
+            if settlement is not None:
+                response.headers["TrustMesh-Settlement"] = "owner-local-v1"
+            return response
+
+    if settlement is not None and confirmation_token:
+        @app.post("/v1/purchases/{purchase_id}/confirmation")
+        async def confirm(purchase_id: UUID, request: Request) -> Response:
+            require_token(request, confirmation_token)
+            raw = bytearray()
+            async for chunk in request.stream():
+                if len(raw) + len(chunk) > 4096:
+                    raise HTTPException(status_code=413)
+                raw.extend(chunk)
+            try:
+                proof = Confirmation.model_validate_json(json.dumps(json.loads(raw, object_pairs_hook=_unique_object)))
+            except (ValueError, RecursionError):
+                raise HTTPException(status_code=400, detail="Malformed confirmation") from None
+            await run_in_threadpool(settlement.confirm, purchase_id, proof)
+            return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
     @app.post(RPC_PATH)
     async def rpc(request: Request):
-        require_buyer(request)
+        require_token(request, token)
         if request.headers.get("A2A-Version", "1.0") != "1.0":
             raise HTTPException(status_code=400, detail="Supported A2A version is 1.0")
         body = bytearray()
@@ -153,7 +195,7 @@ def create_app(
                 ):
                     raise ValueError("invalid request")
                 intent = Intent.model_validate_json(json.dumps(part["data"]["intent"]))
-                offer = purchases.quote(intent)
+                offer = await run_in_threadpool(purchases.quote, intent)
             except (ValueError, TypeError, KeyError):
                 return rpc_error(request_id, -32602, "Quote request rejected")
             context_id = str(intent.purchase_id)
@@ -172,8 +214,15 @@ def rpc_error(request_id: str | int | None, code: int, message: str) -> dict:
 def configured_app() -> FastAPI:
     digest = os.environ.get("TRUSTMESH_CARD_DIGEST")
     token = os.environ.get("TRUSTMESH_PROVIDER_TOKEN")
+    purchases = configured_purchases(digest, token)
+    confirmation = os.environ.get("TRUSTMESH_CONFIRMATION_TOKEN")
+    settlement = None
+    if confirmation:
+        if purchases is None or confirmation == token or len(confirmation) < 32:
+            raise ValueError("settlement requires durable purchase storage and a distinct confirmation secret")
+        settlement = ProviderSettlement(purchases, ConcordiumSettlementNode().read)
     return create_app(Path(os.environ.get("TRUSTMESH_CARD_DIRECTORY", "cards")),
-                      digest, token, configured_purchases(digest, token))
+                      digest, token, purchases, settlement, confirmation)
 
 
 app = configured_app()

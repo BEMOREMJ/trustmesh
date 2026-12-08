@@ -52,8 +52,8 @@ The bounded Stage 03 signing fixture and authenticated report route run on loopb
 The provider adds a typed quote request to the existing authenticated A2A 1.0
 `SendMessage` endpoint. It issues one immutable quote per purchase ID and stores
 it in SQLite. The authenticated report URL emits x402 v2 payment requirements
-for native CCD. This release is an unpaid review. A request carrying a
-`PAYMENT-SIGNATURE` receives HTTP 503 until the hosted settlement adapter exists.
+for native CCD. The default review leaves settlement disabled. A request
+carrying a `PAYMENT-SIGNATURE` then receives HTTP 503.
 
 Enable the routes only with the existing Stage 02 card bytes, card digest and
 provider bearer configured. Set `TRUSTMESH_PROVIDER_DB` to an absolute SQLite
@@ -80,5 +80,40 @@ REST mirror of the MCP lookup, the finalized node and card verifier, the
 hosted A2A endpoint and the same-origin unpaid report URL. It prints the
 correlation IDs, quote digest, refreshed identity block and challenge terms.
 It requires explicit approval for a future purchase and has no signer.
-Install the registry node reader's locked dependencies using the Stage 02
+Install the registry node reader's pinned dependencies using the Stage 02
 instructions, or point `--registry-reader` at the verified existing reader.
+
+### Owner-local settlement candidate
+
+The optional candidate keeps both keys and the official x402 Exact facilitator
+in the owner-operated process. The hosted provider receives the partially
+signed x402 payload, records its SHA-256 against the quote and returns 202 while
+settlement is pending. The owner process calls the official verifier and
+settler in-process and journals the candidate hash before submission. It
+sends the corresponding finalized receipt through a separate authenticated
+confirmation endpoint. The provider independently reads the Testnet node,
+persists the receipt and report, and returns the report with
+`PAYMENT-RESPONSE`. The authenticated confirmation and 202 are TrustMesh
+extensions to the one-request x402 flow. No facilitator port is opened.
+
+Keep the paid candidate disabled until its separate deployment and credential
+provisioning are approved. It needs a distinct high-entropy
+`TRUSTMESH_CONFIRMATION_TOKEN` on Render, a persistent SQLite path, the pinned
+Node dependencies from `contracts/payment/package-lock.json` and connectivity
+from Render to the Testnet node. Install using `npm ci --prefix contracts/payment`.
+Review the dependency audit in an npm-connected environment before enabling
+the confirmation endpoint. Never store either signing key on Render.
+
+Once hosted preflight succeeds, run `node contracts/payment/preflight.mjs BUYER SPONSOR`
+with the two public addresses to estimate the fee and check account balances.
+Agree a fresh cap and get approval for one new transfer before running
+`python -m trustmesh.stage04_checkout pay --state .stage04-runtime --max-fee-microccd APPROVED_INTEGER`.
+The owner enters the local keys and explicitly approves the displayed quote.
+The checkout prints the purchase ID before the signing step.
+
+To recover an uncertain or completed attempt, use
+`python -m trustmesh.stage04_checkout reconcile --state .stage04-runtime --purchase-id PURCHASE_UUID`.
+This authenticates, re-reads the saved candidate or canonical hash and fetches
+the same report. It has no signing step. An existing local attempt blocks
+another signing operation in the same state directory. A separate purchase
+requires new approval. Keep the SQLite file and journal together.

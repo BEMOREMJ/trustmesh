@@ -35,8 +35,10 @@ class PinnedDiscovery(ConcordiumDiscovery):
 class ProviderHTTP:
     def __init__(self, client: httpx.Client, token: str):
         self.client = client
+        self.token = token
         self.headers = {"Authorization": f"Bearer {token}", "A2A-Version": "1.0", "Accept-Encoding": "identity"}
         self.request_id: str | None = None
+        self.can_confirm = False
 
     def request_quote(self, provider: Provider, intent: Intent, now: int) -> Quote:
         request_id = str(uuid4())
@@ -76,6 +78,7 @@ class ProviderHTTP:
         try:
             with self.client.stream("GET", url, headers=self.headers, follow_redirects=False) as response:
                 values = response.headers.get_list("payment-required")
+                self.can_confirm = response.headers.get("trustmesh-settlement") == "owner-local-v1"
                 return response.status_code, values[0] if len(values) == 1 else ""
         except httpx.HTTPError:
             raise ChallengeRejected("report resource unavailable") from None

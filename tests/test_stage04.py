@@ -6,14 +6,17 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import HttpUrl
 
-from trustmesh.contracts import Intent, NETWORK, SERVICE, SponsorPolicy
+from trustmesh.contracts import Approval, Intent, NETWORK, Receipt, SERVICE, SponsorPolicy
 from trustmesh.fixtures import FixtureDiscovery, FixtureFulfillment, FixturePayment, NOW, PROVIDER
 from trustmesh.provider import create_app
+from trustmesh.provider_settlement import Confirmation, ProviderSettlement
+from trustmesh.policy import digest
 from trustmesh.purchase_api import BADGE, CARD, ORIGIN, PAYER, RECIPIENT, SPONSOR, PurchaseAPI
 from trustmesh.stage04 import INPUTS, POLICY, ProviderHTTP, preflight
+from trustmesh.stage04_checkout import LocalBridge
 from trustmesh.store import Store
 from trustmesh.workflow import QuoteUnavailable, Workflow
-from trustmesh.x402 import ChallengeRejected
+from trustmesh.x402 import ChallengeCheckedPayment, ChallengeRejected
 
 
 @pytest.fixture
@@ -27,9 +30,11 @@ def demo(tmp_path):
     intent = Intent(purchase_id=uuid4(), buyer=PAYER, service=SERVICE, inputs=INPUTS)
     sponsor = SponsorPolicy(revision="fixture", sponsor=SPONSOR, max_fee_microccd=1)
 
-    def start(price=100_000):
+    def start(price=100_000, receipt_reader=None):
         api = PurchaseAPI(Store(db), lambda: clock[0], price_microccd=price)
-        return TestClient(create_app(tmp_path, CARD, "fixture-token", api), base_url=str(ORIGIN))
+        settlement = ProviderSettlement(api, receipt_reader) if receipt_reader else None
+        app = create_app(tmp_path, CARD, "fixture-token", api, settlement, "fixture-confirmation")
+        return TestClient(app, base_url=str(ORIGIN))
 
     return start, clock, provider, intent, sponsor
 
@@ -94,3 +99,73 @@ def test_challenge_recipient_change_rejected(demo, monkeypatch):
         monkeypatch.setattr(quote_port, "unpaid", altered)
         with pytest.raises(ChallengeRejected, match="payment_terms_mismatch"):
             preflight(FixtureDiscovery(provider), quote_port, intent, sponsor, lambda: clock[0])
+
+
+def test_paid_route_recovery_with_fixture_receipt(demo, tmp_path):
+    start, clock, provider, intent, sponsor = demo
+    evidence = {}
+    discovery = FixtureDiscovery(provider)
+    journal = tmp_path / "fixture.jsonl"
+    store = Store(tmp_path / "buyer.sqlite3")
+
+    def read_receipt(tx_hash, attempt_id, quote_sha256):
+        receipt = evidence.get("receipt")
+        if receipt and (tx_hash, attempt_id, quote_sha256) == (
+            receipt.tx_hash, receipt.attempt_id, receipt.quote_sha256,
+        ):
+            return receipt
+        return None
+
+    with start(receipt_reader=read_receipt) as client:
+        http = ProviderHTTP(client, "fixture-token")
+        bridge = LocalBridge(http, journal, "fixture-confirmation", {})
+        quote = http.request_quote(provider, intent, clock[0])
+        approval = Approval(approval_id=uuid4(), policy_revision=POLICY.revision,
+                            quote_sha256=digest(quote), expires_at=quote.expiry)
+
+        def simulate_submission(request, offer):
+            payload = {"x402Version": 2, "resource": {"url": str(quote.resource)}, "accepted": offer,
+                       "payload": {"signedTransaction": {"header": {"sender": PAYER}}}}
+            encoded = base64.b64encode(json.dumps(payload).encode()).decode()
+            headers = {**http.headers, "PAYMENT-SIGNATURE": encoded}
+            response = client.get(str(quote.resource), headers=headers)
+            assert response.status_code == 202
+            fingerprint = response.json()["payload_sha256"]
+            assert client.get(str(quote.resource), headers=headers).json()["payload_sha256"] == fingerprint
+            payload["payload"]["alternate"] = "different attempt"
+            other = base64.b64encode(json.dumps(payload).encode()).decode()
+            assert client.get(str(quote.resource), headers={**headers, "PAYMENT-SIGNATURE": other}).status_code == 409
+            proof = Receipt(attempt_id=request.attempt_id, quote_sha256=request.quote_sha256, network=NETWORK,
+                            tx_hash="4" * 64, finalized_block="5" * 64, outcome="success", payer=PAYER,
+                            asset="CCD", amount_microccd=100_000, recipient=RECIPIENT, sponsor=SPONSOR,
+                            fee_microccd=1)
+            journal.write_text(json.dumps({"event": "provider_payload_reserved", "payloadSha256": fingerprint}) + "\n")
+            route = str(quote.resource).removesuffix("/report") + "/confirmation"
+            proof_body = Confirmation(payload_sha256=fingerprint, receipt=proof).model_dump(mode="json")
+            assert client.post(route, headers=http.headers, json=proof_body).status_code == 401
+            assert client.post(route, headers={"Authorization": "Bearer fixture-confirmation"},
+                               json=proof_body).status_code == 409
+            assert client.get(str(quote.resource), headers=http.headers).status_code == 402
+            evidence["receipt"] = proof
+            raise TimeoutError("fixture lost submission response")
+
+        payment = ChallengeCheckedPayment(discovery, bridge.unpaid, simulate_submission,
+                                          lambda request: evidence["receipt"], lambda: clock[0])
+        workflow = Workflow(store, discovery, http, payment, bridge, lambda: clock[0], single_attempt=True)
+        result = workflow.purchase(intent, POLICY, PAYER, sponsor, approval)
+        assert (result.state, result.reason) == ("payment_pending", "submission_unknown")
+
+    clock[0] = quote.expiry + 1
+    with start(receipt_reader=read_receipt) as restarted:
+        http = ProviderHTTP(restarted, "fixture-token")
+        bridge = LocalBridge(http, journal, "fixture-confirmation", {})
+        def forbid_submission(*_args):
+            pytest.fail("retry must not invoke the signer")
+        payment = ChallengeCheckedPayment(discovery, bridge.unpaid, forbid_submission,
+                                          lambda request: evidence["receipt"], lambda: clock[0])
+        workflow = Workflow(store, discovery, http, payment, bridge, lambda: clock[0], single_attempt=True)
+        result = workflow.recover(intent)
+        assert result.state == "completed"
+        assert bridge.retrieve(quote, result.receipt) == result.report
+        assert workflow.purchase(intent, POLICY, PAYER, sponsor, approval) == result
+        assert restarted.get(str(quote.resource)).status_code == 401

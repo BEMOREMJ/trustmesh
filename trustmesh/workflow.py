@@ -42,6 +42,7 @@ class Workflow:
     def __init__(
         self, store: Store, discovery: DiscoveryPort, quotes: QuotePort,
         payment: PaymentPort, fulfillment: FulfillmentPort, clock: Callable[[], int],
+        *, single_attempt: bool = False,
     ):
         self.store = store
         self.discovery = discovery
@@ -49,6 +50,7 @@ class Workflow:
         self.payment = payment
         self.fulfillment = fulfillment
         self.clock = clock
+        self.single_attempt = single_attempt
 
     def purchase(
         self, intent: Intent, policy: Policy, expected_payer: str,
@@ -107,6 +109,9 @@ class Workflow:
             if request and self.clock() >= request.expires_at:
                 request = None
                 reason = "quote_expiry_invalid"
+            if request and self.single_attempt and db.execute("SELECT 1 FROM attempts LIMIT 1").fetchone():
+                request = None
+                reason = "existing_attempt_requires_reconciliation"
             state = "payment_pending" if request else "rejected"
             db.execute(
                 "INSERT INTO purchases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",

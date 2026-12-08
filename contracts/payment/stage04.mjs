@@ -1,0 +1,97 @@
+import { createHash } from 'node:crypto';
+import { appendFileSync, closeSync, openSync, readFileSync } from 'node:fs';
+import { AccountAddress } from '@concordium/web-sdk';
+import { CONCORDIUM_TESTNET_CAIP2 as network } from '@x402/concordium';
+import { ExactConcordiumScheme as ClientScheme } from '@x402/concordium/exact/client';
+import { ExactConcordiumScheme as FacilitatorScheme } from '@x402/concordium/exact/facilitator';
+import { x402Client } from '@x402/core/client';
+import { x402Facilitator } from '@x402/core/facilitator';
+import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from '@x402/core/http';
+import { basicSigner, chain, checkAccounts, safeSponsor } from './stage03.mjs';
+
+const providerOrigin = 'https://trustmesh-provider-testnet.onrender.com';
+const recipient = '3J3EkuncTnNJeFZzcyCvuPZhS2QH1dCvDpA3b3P5Su381Eay9Y';
+const payer = '3HA8HjQA6txkABZK5m7CegcafdsuhKm2E5WbPQeBhDiyAhinuN';
+const sponsor = '3GQAw764c7QCNcQrZLRLPb4ShozoMan5Lh7yCmMw2y9f76ajbT';
+const amount = '100000';
+const time = () => Math.floor(Date.now() / 1_000);
+
+function requireValue(condition) {
+  if (!condition) throw new Error('Purchase terms or payment state differ from the local authorization.');
+}
+
+async function run() {
+  const { journal, request, header, a2aRequestId } = JSON.parse(readFileSync(0, 'utf8'));
+  const { quote, sponsor_policy: fee, expires_at: deadline } = request;
+  const purchaseId = quote.intent.purchase_id;
+  const resource = providerOrigin + '/v1/purchases/' + purchaseId + '/report';
+  const token = process.env.TRUSTMESH_PROVIDER_TOKEN;
+  delete process.env.TRUSTMESH_PROVIDER_TOKEN;
+  requireValue(typeof token === 'string' && token.length > 0 && /^[0-9a-f-]{36}$/.test(purchaseId)
+    && quote.resource === resource && quote.network === network && quote.recipient === recipient
+    && quote.sponsor === sponsor && fee.sponsor === sponsor && request.expected_payer === payer
+    && quote.intent.buyer === payer && quote.asset === 'CCD' && quote.price_microccd === Number(amount)
+    && Number.isSafeInteger(fee.max_fee_microccd) && fee.max_fee_microccd > 0
+    && Number.isSafeInteger(deadline) && deadline <= quote.expiry);
+  const challenge = decodePaymentRequiredHeader(header);
+  const terms = challenge.accepts?.[0];
+  requireValue(challenge.x402Version === 2 && challenge.resource?.url === resource
+    && challenge.accepts.length === 1 && terms.network === network && terms.scheme === 'exact'
+    && terms.payTo === recipient && terms.asset === 'CCD' && terms.amount === amount
+    && terms.extra?.feePayer === sponsor && terms.extra.paymentFlow === 'upfront'
+    && Number.isInteger(terms.maxTimeoutSeconds) && terms.maxTimeoutSeconds > 0 && terms.maxTimeoutSeconds <= 60);
+
+  const roles = { buyer: payer, sponsor, provider: recipient };
+  const node = chain();
+  await checkAccounts(node, roles);
+  requireValue(time() + terms.maxTimeoutSeconds <= deadline);
+
+  // Exclusive journal creation precedes access to either signing key.
+  closeSync(openSync(journal, 'wx', 0o600));
+  const log = (event, fields) => appendFileSync(journal, JSON.stringify({
+    event, atUtc: new Date().toISOString(), purchaseId, ...fields,
+  }) + '\n', { flush: true });
+  log('attempt_opened', { attemptId: request.attempt_id, a2aRequestId,
+    quoteId: quote.quote_id, quoteSha256: request.quote_sha256,
+    identityBlock: request.provider.finalized_block, resource, terms, feeCap: fee.max_fee_microccd });
+  const context = { purchaseId, expiresAt: deadline, amount, feeLimit: BigInt(fee.max_fee_microccd), log, armed: false };
+  const buyer = new x402Client()
+    .setSpendControls({ allowedAssets: [{ network, asset: 'CCD', maxAmountPerPayment: amount }] })
+    .register(network, new ClientScheme({
+      accountAddress: AccountAddress.fromBase58(payer), signer: basicSigner('buyer'),
+    }, { grpcUrl: 'grpc.testnet.concordium.com:20000', useTls: true }));
+  const payload = await buyer.createPaymentPayload(challenge);
+  const signature = encodePaymentSignatureHeader(payload);
+  const payloadSha256 = createHash('sha256').update(Buffer.from(signature, 'base64')).digest('hex');
+  const bound = await fetch(resource, {
+    headers: { Authorization: 'Bearer ' + token, 'PAYMENT-SIGNATURE': signature },
+    redirect: 'error', signal: AbortSignal.timeout(8_000),
+  });
+  requireValue(bound.status === 202 && (await bound.json()).payload_sha256 === payloadSha256);
+  log('provider_payload_reserved', { payloadSha256 });
+  requireValue(time() < deadline);
+
+  // The official facilitator runs inside the owner's process and has no network listener.
+  const signer = safeSponsor(node, roles, context);
+  const facilitator = new x402Facilitator().register(network, new FacilitatorScheme({
+    signer, requireFinalization: true, finalizationTimeoutMs: 60_000,
+  }));
+  const verification = await facilitator.verify(payload, terms);
+  log('exact_verify', { valid: verification.isValid });
+  requireValue(verification.isValid && verification.payer === payer);
+  context.armed = true;
+  const result = await facilitator.settle(payload, terms);
+  requireValue(result.success && result.payer === payer && result.network === network
+    && result.transaction === context.finalizedHash);
+  log('facilitator_settle', { success: true, hash: result.transaction });
+}
+
+const watchdog = setTimeout(() => process.exit(2), 110_000).unref();
+try {
+  await run();
+} catch {
+  console.error('The local Stage 04 signer stopped. Reconcile the recorded attempt before taking further action.');
+  process.exitCode = 1;
+} finally {
+  clearTimeout(watchdog);
+}

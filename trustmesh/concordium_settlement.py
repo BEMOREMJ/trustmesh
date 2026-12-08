@@ -3,6 +3,7 @@
 import json
 import subprocess
 from pathlib import Path
+from uuid import UUID
 
 from .contracts import PaymentRequest, Receipt
 
@@ -11,6 +12,9 @@ NODE_READER = Path(__file__).resolve().parent.parent / "contracts" / "payment" /
 
 class ConcordiumSettlementNode:
     def finalized_receipt(self, request: PaymentRequest, tx_hash: str) -> Receipt | None:
+        return self.read(tx_hash, request.attempt_id, request.quote_sha256)
+
+    def read(self, tx_hash: str, attempt_id: UUID, quote_sha256: str) -> Receipt | None:
         try:
             response = subprocess.run(
                 ["node", str(NODE_READER), tx_hash], capture_output=True, check=True, timeout=15,
@@ -24,7 +28,7 @@ class ConcordiumSettlementNode:
                     raise ValueError("invalid amount encoding")
                 evidence[field] = int(value)
             return Receipt(
-                attempt_id=request.attempt_id, quote_sha256=request.quote_sha256, **evidence,
+                attempt_id=attempt_id, quote_sha256=quote_sha256, **evidence,
             )
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
             raise TimeoutError("finalized transaction evidence unavailable") from None
