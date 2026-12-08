@@ -89,12 +89,10 @@ class ProviderHTTP:
             raise ChallengeRejected("report resource unavailable") from None
 
 
-def preflight(
+def inspect_challenge(
     discovery: DiscoveryPort, provider_http: ProviderHTTP, intent: Intent,
     sponsor: SponsorPolicy, clock: Callable[[], int],
-) -> dict:
-    # The same quote entry point used by Workflow.purchase. Preflight has no store, payment
-    # or fulfillment ports and cannot reserve or submit an attempt.
+) -> tuple[PaymentRequest, Provider, int, str, dict]:
     provider, quote = verified_quote(discovery, provider_http, intent, clock)
     reason = denial_reason(intent, provider, POLICY, quote, sponsor, None, clock())
     if reason != "approval_required":
@@ -107,13 +105,22 @@ def preflight(
         expected_payer=PAYER, sponsor_policy=sponsor, expires_at=quote.expiry,
     )
     terms = require_payment_challenge(preview, current, clock(), status, header)
+    return preview, current, status, header, terms
+
+
+def preflight(
+    discovery: DiscoveryPort, provider_http: ProviderHTTP, intent: Intent,
+    sponsor: SponsorPolicy, clock: Callable[[], int],
+) -> dict:
+    preview, current, status, _, terms = inspect_challenge(discovery, provider_http, intent, sponsor, clock)
+    provider, quote = preview.provider, preview.quote
     return {
         "purchase_id": str(intent.purchase_id), "request_id": provider_http.request_id,
         "quote_id": str(quote.quote_id), "quote_sha256": digest(quote), "quote_expiry": quote.expiry,
         "badge": provider.badge, "quote_identity_block": provider.finalized_block,
         "challenge_identity_block": current.finalized_block, "card_sha256": current.card_sha256,
         "resource": str(quote.resource), "http_status": status, "terms": terms,
-        "buyer": PAYER, "buyer_cap_microccd": BUYER_CAP, "policy": reason,
+        "buyer": PAYER, "buyer_cap_microccd": BUYER_CAP, "policy": "approval_required",
         "settlement_ready": provider_http.can_confirm, "submitted": False,
     }
 

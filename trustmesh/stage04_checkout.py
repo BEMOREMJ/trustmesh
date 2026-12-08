@@ -21,7 +21,7 @@ from .policy import denial_reason, digest
 from .provider_settlement import Confirmation, Delivery
 from .purchase_api import ORIGIN, PAYER, PRICE, RECIPIENT, SPONSOR
 from .registry import NODE_READER, read_finalized_agent
-from .stage04 import DirectPinnedDiscovery, INPUTS, POLICY, PinnedDiscovery, ProviderHTTP
+from .stage04 import DirectPinnedDiscovery, INPUTS, POLICY, PinnedDiscovery, ProviderHTTP, inspect_challenge
 from .store import Store
 from .workflow import DeliveryUnavailable, QuoteUnavailable, Workflow, verified_quote
 from .x402 import ChallengeCheckedPayment, ChallengeRejected
@@ -152,23 +152,68 @@ def fee_preview(max_fee: int) -> dict:
     return report
 
 
+def diagnose(discovery, intent: Intent, max_fee: int, clock) -> None:
+    fee_preview(max_fee)
+    token = getpass("Provider bearer token: ")
+    if not token:
+        raise SystemExit("The hosted quote check requires a provider bearer token.")
+    keys = {}
+    try:
+        keys["TRUSTMESH_BUYER_SIGN_KEY"] = getpass("Buyer Testnet signing key: ")
+        keys["TRUSTMESH_SPONSOR_SIGN_KEY"] = getpass("Sponsor Testnet signing key: ")
+        sponsor = SponsorPolicy(revision="stage04-diagnostic", sponsor=SPONSOR, max_fee_microccd=max_fee)
+        with httpx.Client(trust_env=False, timeout=8) as client:
+            http = ProviderHTTP(client, token)
+            request, _, _, header, _ = inspect_challenge(discovery, http, intent, sponsor, clock)
+            if not http.can_confirm or request.quote.price_microccd != PRICE:
+                raise ChallengeRejected("expected the live Stage 04 settlement route and known demo price")
+        env = {**os.environ, **keys}
+        env.pop("TRUSTMESH_PROVIDER_TOKEN", None)
+        env.pop("TRUSTMESH_CONFIRMATION_TOKEN", None)
+        result = subprocess.run(
+            ["node", str(PAYMENT_READER.with_name("stage04.mjs")), "--diagnose-only"],
+            input=json.dumps({
+                "request": request.model_dump(mode="json"), "header": header, "a2aRequestId": http.request_id,
+            }), text=True, timeout=115, env=env,
+        )
+        if result.returncode:
+            raise SystemExit("Stage 04 signing diagnostic failed. No submission was attempted.")
+    except (IdentityRejected, QuoteUnavailable, ChallengeRejected, OSError, subprocess.SubprocessError) as exc:
+        raise SystemExit(f"Stage 04 diagnostic stopped before submission. {type(exc).__name__}: {exc}") from None
+    finally:
+        keys.clear()
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Authorize one Testnet purchase or reconcile its recorded attempt")
-    parser.add_argument("mode", choices=("pay", "reconcile"))
-    parser.add_argument("--state", type=Path, required=True, help="Private persistent directory for the buyer journal")
+    parser = argparse.ArgumentParser(description="Diagnose signing, authorize a Testnet purchase or reconcile it")
+    parser.add_argument("mode", choices=("diagnose", "pay", "reconcile"))
+    parser.add_argument("--state", type=Path, help="Private persistent directory for the buyer journal")
     parser.add_argument("--purchase-id", type=UUID)
     parser.add_argument("--max-fee-microccd", type=int)
     parser.add_argument("--registry-reader", type=Path, default=NODE_READER)
     parser.add_argument("--direct", action="store_true", help="Select the pinned provider and verify finalized identity")
     args = parser.parse_args()
     paying = args.mode == "pay"
-    if paying and (not sys.stdin.isatty() or not args.max_fee_microccd or not 0 < args.max_fee_microccd < 2**53):
-        parser.error("pay needs an interactive terminal and an owner-approved --max-fee-microccd")
+    signing = args.mode in ("diagnose", "pay")
+    if signing and (not sys.stdin.isatty() or not args.max_fee_microccd or not 0 < args.max_fee_microccd < 2**53):
+        parser.error("diagnose and pay need an interactive terminal and --max-fee-microccd")
+    discovery_type = DirectPinnedDiscovery if args.direct else PinnedDiscovery
+    discovery = discovery_type(IdentityPin(token_id=1980, provider_origin=ORIGIN, owner=RECIPIENT,
+                                            recipient=RECIPIENT),
+                                partial(read_finalized_agent, reader=args.registry_reader))
+    clock = lambda: int(time.time())
+    intent = Intent(purchase_id=args.purchase_id or uuid4(), buyer=PAYER, service=SERVICE, inputs=INPUTS)
+    if args.mode == "diagnose":
+        if args.state is not None or args.purchase_id is not None:
+            parser.error("diagnose uses a fresh quote and does not open a buyer journal")
+        diagnose(discovery, intent, args.max_fee_microccd, clock)
+        return
+    if args.state is None:
+        parser.error("pay and reconcile need --state")
     if not paying and (not args.purchase_id or not args.state.is_dir()):
         parser.error("reconcile needs the original --state directory and --purchase-id")
     args.state.mkdir(parents=True, exist_ok=True)
     store = Store(args.state / "buyer.sqlite3")
-    intent = Intent(purchase_id=args.purchase_id or uuid4(), buyer=PAYER, service=SERVICE, inputs=INPUTS)
     purchase_id = str(intent.purchase_id)
     # This demo allows one persisted attempt per buyer state directory. Always reconcile a
     # previous attempt before considering a separately approved run.
@@ -176,11 +221,6 @@ def main() -> None:
         if paying and db.execute("SELECT 1 FROM attempts LIMIT 1").fetchone():
             parser.exit(1, "An attempt already exists in this directory. Reconcile it first.\n")
     print(json.dumps({"purchase_id": purchase_id, "mode": args.mode}), flush=True)
-    discovery_type = DirectPinnedDiscovery if args.direct else PinnedDiscovery
-    discovery = discovery_type(IdentityPin(token_id=1980, provider_origin=ORIGIN, owner=RECIPIENT,
-                                            recipient=RECIPIENT),
-                                partial(read_finalized_agent, reader=args.registry_reader))
-    clock = lambda: int(time.time())
     fee = fee_preview(args.max_fee_microccd) if paying else None
     confirmation_token = getpass("Facilitator confirmation token: ")
     buyer_token = getpass("Provider bearer token: ")

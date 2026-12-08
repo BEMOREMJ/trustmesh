@@ -261,6 +261,17 @@ export async function verifyFee(node, roles, context, signed) {
   return sponsorAccount;
 }
 
+export async function verifySponsoredTransaction(node, roles, context, signed) {
+  context.sponsorPhase = 'pre_broadcast_fee_check';
+  const signable = Transaction.signableFromJSON(signed);
+  const sponsorAccount = await verifyFee(node, roles, context, signed);
+  context.sponsorPhase = 'sponsor_signature_verification';
+  const valid = await Transaction.verifySignature(signable, signable.signatures.sponsor, sponsorAccount);
+  (context.log ?? record)('sponsor_signature_check', { valid, purchaseId: context.purchaseId });
+  requireCheck(valid, 'Sponsor signature failed local verification.');
+  return signable;
+}
+
 export function safeSponsor(node, roles, context) {
   const log = context.log ?? record;
   const delegate = toConcordiumFacilitatorSigner(roles.sponsor, basicSigner('sponsor'), {
@@ -269,6 +280,9 @@ export function safeSponsor(node, roles, context) {
   let attempted = false;
   return {
     ...delegate,
+    async getAccountInfo(address) {
+      return node.getAccountInfo(AccountAddress.fromBase58(address));
+    },
     async addSponsorSignature(signed) {
       context.sponsorPhase = 'pre_sponsor_fee_check';
       await verifyFee(node, roles, context, signed);
@@ -281,13 +295,7 @@ export function safeSponsor(node, roles, context) {
       context.sponsorPhase = 'pre_broadcast_guard';
       requireCheck(context.armed && !attempted, 'Only one submission is allowed.');
       attempted = true;
-      const signable = Transaction.signableFromJSON(signed);
-      context.sponsorPhase = 'pre_broadcast_fee_check';
-      const sponsorAccount = await verifyFee(node, roles, context, signed);
-      context.sponsorPhase = 'sponsor_signature_verification';
-      const sponsorValid = await Transaction.verifySignature(signable, signable.signatures.sponsor, sponsorAccount);
-      log('sponsor_signature_check', { valid: sponsorValid, purchaseId: context.purchaseId });
-      requireCheck(sponsorValid, 'Sponsor signature failed local verification.');
+      const signable = await verifySponsoredTransaction(node, roles, context, signed);
       const finalized = Transaction.finalize(signable);
       const hash = createHash('sha256').update(Transaction.serializeBlockItem(finalized)).digest('hex');
       log('submission_candidate', { purchaseId: context.purchaseId, hash, explorer: getExplorerTxUrl(network, hash) });

@@ -9,7 +9,7 @@ import { ExactConcordiumScheme as FacilitatorScheme } from '@x402/concordium/exa
 import { x402Client } from '@x402/core/client';
 import { x402Facilitator } from '@x402/core/facilitator';
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from '@x402/core/http';
-import { basicSigner, chain, checkAccounts, safeSponsor } from './stage03.mjs';
+import { basicSigner, chain, checkAccounts, safeSponsor, verifySponsoredTransaction } from './stage03.mjs';
 
 const providerOrigin = 'https://trustmesh-provider-testnet.onrender.com';
 const recipient = '3J3EkuncTnNJeFZzcyCvuPZhS2QH1dCvDpA3b3P5Su381Eay9Y';
@@ -33,14 +33,22 @@ function requireValue(condition) {
   if (!condition) throw new Error('Purchase terms or payment state differ from the local authorization.');
 }
 
-async function run() {
+async function verifyBuyer(facilitator, payload, terms, log) {
+  const verification = await facilitator.verify(payload, terms);
+  log('exact_verify', { valid: verification.isValid });
+  requireValue(verification.isValid && verification.payer === payer);
+}
+
+async function run(diagnoseOnly) {
   const { journal, request, header, a2aRequestId } = JSON.parse(readFileSync(0, 'utf8'));
   const { quote, sponsor_policy: fee, expires_at: deadline } = request;
   const purchaseId = quote.intent.purchase_id;
   const resource = providerOrigin + '/v1/purchases/' + purchaseId + '/report';
   const token = process.env.TRUSTMESH_PROVIDER_TOKEN;
   delete process.env.TRUSTMESH_PROVIDER_TOKEN;
-  requireValue(typeof token === 'string' && token.length > 0 && /^[0-9a-f-]{36}$/.test(purchaseId)
+  requireValue((diagnoseOnly ? journal === undefined && token === undefined
+    : typeof journal === 'string' && typeof token === 'string' && token.length > 0)
+    && /^[0-9a-f-]{36}$/.test(purchaseId)
     && quote.resource === resource && quote.network === network && quote.recipient === recipient
     && quote.sponsor === sponsor && fee.sponsor === sponsor && request.expected_payer === payer
     && quote.intent.buyer === payer && quote.asset === 'CCD' && quote.price_microccd === Number(amount)
@@ -59,12 +67,14 @@ async function run() {
   await checkAccounts(node, roles);
   requireValue(time() + terms.maxTimeoutSeconds <= deadline);
 
-  // Exclusive journal creation precedes access to either signing key.
-  closeSync(openSync(journal, 'wx', 0o600));
-  const log = (event, fields) => appendFileSync(journal, JSON.stringify({
-    event, atUtc: new Date().toISOString(), purchaseId, ...fields,
-  }) + '\n', { flush: true });
-  log('attempt_opened', { attemptId: request.attempt_id, a2aRequestId,
+  // Only the funded flow opens an exclusive attempt journal.
+  if (!diagnoseOnly) closeSync(openSync(journal, 'wx', 0o600));
+  const log = (event, fields) => {
+    const line = JSON.stringify({ event, atUtc: new Date().toISOString(), purchaseId, ...fields });
+    if (diagnoseOnly) console.log(line);
+    else appendFileSync(journal, line + '\n', { flush: true });
+  };
+  log(diagnoseOnly ? 'diagnostic_started' : 'attempt_opened', { attemptId: request.attempt_id, a2aRequestId,
     quoteId: quote.quote_id, quoteSha256: request.quote_sha256,
     identityBlock: request.provider.finalized_block, resource, terms, feeCap: fee.max_fee_microccd });
   const context = { purchaseId, expiresAt: deadline, amount, feeLimit: BigInt(fee.max_fee_microccd), log, armed: false };
@@ -81,9 +91,20 @@ async function run() {
     payload = await buyer.createPaymentPayload(challenge);
     phase = 'encode_payment_payload';
     const signature = encodePaymentSignatureHeader(payload);
+    log('buyer_payload_created', {});
+    if (diagnoseOnly) {
+      phase = 'verify_buyer_signature';
+      const signer = safeSponsor(node, roles, context);
+      const facilitator = new x402Facilitator().register(network, new FacilitatorScheme({ signer }));
+      await verifyBuyer(facilitator, payload, terms, log);
+      phase = 'add_and_verify_sponsor_signature';
+      const sponsored = await signer.addSponsorSignature(payload.payload.signedTransaction);
+      await verifySponsoredTransaction(node, roles, context, sponsored);
+      log('diagnostic_complete', { submitted: false, signed_payload_sent: false });
+      return;
+    }
     const payloadSha256 = createHash('sha256').update(Buffer.from(signature, 'base64')).digest('hex');
     phase = 'reserve_provider_payload';
-    log('buyer_payload_created', {});
     requireValue(time() < deadline);
     const bound = await fetch(resource, {
       headers: { Authorization: 'Bearer ' + token, 'PAYMENT-SIGNATURE': signature },
@@ -93,7 +114,9 @@ async function run() {
     requireValue(bound.status === 202 && (await bound.json()).payload_sha256 === payloadSha256);
     log('provider_payload_reserved', { payloadSha256 });
   } catch (error) {
-    log('buyer_prepare_failed', { phase, grpcCode: Number.isInteger(error?.code) ? error.code : undefined });
+    log(diagnoseOnly ? 'diagnostic_failed' : 'buyer_prepare_failed', {
+      phase: context.sponsorPhase ?? phase, grpcCode: Number.isInteger(error?.code) ? error.code : undefined,
+    });
     throw error;
   }
   requireValue(time() < deadline);
@@ -103,9 +126,7 @@ async function run() {
   const facilitator = new x402Facilitator().register(network, new FacilitatorScheme({
     signer, requireFinalization: true, finalizationTimeoutMs: 60_000,
   }));
-  const verification = await facilitator.verify(payload, terms);
-  log('exact_verify', { valid: verification.isValid });
-  requireValue(verification.isValid && verification.payer === payer);
+  await verifyBuyer(facilitator, payload, terms, log);
   context.armed = true;
   context.sponsorPhase = 'facilitator_verification';
   let result;
@@ -124,11 +145,15 @@ async function run() {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const cliArgs = process.argv.slice(2);
+  const diagnoseOnly = cliArgs.length === 1 && cliArgs[0] === '--diagnose-only';
   const watchdog = setTimeout(() => process.exit(2), 110_000).unref();
   try {
-    await run();
+    requireValue(!cliArgs.length || diagnoseOnly);
+    await run(diagnoseOnly);
   } catch {
-    console.error('The local Stage 04 signer stopped. Reconcile the recorded attempt before taking further action.');
+    console.error(diagnoseOnly ? 'The local Stage 04 diagnostic stopped without submission.'
+      : 'The local Stage 04 signer stopped. Reconcile the recorded attempt before taking further action.');
     process.exitCode = 1;
   } finally {
     clearTimeout(watchdog);
