@@ -113,7 +113,8 @@ def preflight(
         "badge": provider.badge, "quote_identity_block": provider.finalized_block,
         "challenge_identity_block": current.finalized_block, "card_sha256": current.card_sha256,
         "resource": str(quote.resource), "http_status": status, "terms": terms,
-        "buyer": PAYER, "buyer_cap_microccd": BUYER_CAP, "policy": reason, "submitted": False,
+        "buyer": PAYER, "buyer_cap_microccd": BUYER_CAP, "policy": reason,
+        "settlement_ready": provider_http.can_confirm, "submitted": False,
     }
 
 
