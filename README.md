@@ -134,3 +134,11 @@ This authenticates, re-reads the saved candidate or canonical hash and fetches
 the same report. It has no signing step. An existing local attempt blocks
 another signing operation in the same state directory. A separate purchase
 requires new approval. Keep the SQLite file and journal together.
+
+## Private browser rehearsal
+
+Run `python -m uvicorn trustmesh.console:app --host 127.0.0.1 --port 8765` using the pinned Python environment and open http://127.0.0.1:8765 on the same computer. The preview uses fixture provider, payment and fulfillment adapters. It needs no credentials. Keep the server bound to loopback for single-owner review.
+
+Quotes, approvals, simulated receipts and reports persist in the ignored `.preview/rehearsals.sqlite3` database. Set `TRUSTMESH_PREVIEW_DB` to choose a separate preview database. A saved purchase URL reloads the original result from that database.
+
+The recorded Testnet view serves selected fields from the accepted Stage 04 buyer record, including the original synthetic report. Its SHA-256 matches the funded report digest. The view serves historical data and never contacts the Testnet signer or hosted provider.

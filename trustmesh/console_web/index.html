@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
+  <title>Buying Workspace | TrustMesh</title>
+  <link rel="stylesheet" href="/assets/workspace.css">
+  <script type="module" src="/assets/workspace.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="frame nav">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        TrustMesh
+      </a>
+      <nav aria-label="Workspace">
+        <a id="workspace-link" href="/" aria-current="page">Buying workspace</a>
+        <a id="recorded-link" href="/recorded">Recorded Testnet purchase</a>
+      </nav>
+      <span class="private"><span aria-hidden="true"></span> Private preview</span>
+    </div>
+  </header>
+  <main class="frame" id="main">
+    <section class="heading">
+      <span class="mode" id="mode">No-funds rehearsal</span>
+      <h1 id="title">Westlands café location report</h1>
+      <p id="intro">Set the spending cap, check what the agent shares, and decide whether to approve the quote.</p>
+    </section>
+    <div id="alert" class="alert" role="alert" hidden></div>
+    <div class="layout">
+      <section class="card setup" aria-labelledby="setup-title">
+        <div class="card-head">
+          <h2 id="setup-title">Purchase request</h2>
+          <span class="quiet-label">Synthetic data</span>
+        </div>
+        <p class="explain">The agent shares these task details with the provider.</p>
+        <dl class="task">
+          <div><dt>Location</dt><dd>Westlands, Nairobi</dd></div>
+          <div><dt>Business type</dt><dd>Café</dd></div>
+        </dl>
+        <div id="cap-field">
+          <label for="cap">Spending cap</label>
+          <div class="input-wrap">
+            <input id="cap" type="text" inputmode="decimal" value="0.15" maxlength="16" aria-describedby="cap-hint">
+            <span>test CCD</span>
+          </div>
+          <p class="field-hint" id="cap-hint">Maximum service price. Sponsor fees are separate.</p>
+        </div>
+        <div id="setup-actions">
+          <button id="request" class="button primary">Request quote <span aria-hidden="true">→</span></button>
+          <details id="cases" class="cases">
+            <summary>Try a blocked purchase</summary>
+            <p>Controlled fixtures use the 0.15 test CCD example cap.</p>
+            <button type="button" data-scenario="revoked">Revoked provider</button>
+            <button type="button" data-scenario="over_budget">Over-budget quote</button>
+          </details>
+        </div>
+        <div id="recorded-meta" hidden></div>
+      </section>
+      <section class="card decision" aria-labelledby="decision-title">
+        <div class="card-head">
+          <h2 id="decision-title">Purchase review</h2>
+          <span id="state" class="status">Ready to request</span>
+        </div>
+        <div id="decision-body"></div>
+        <div id="decision-actions" class="decision-actions"></div>
+        <div id="timeline"></div>
+      </section>
+    </div>
+  </main>
+  <dialog id="detail" aria-labelledby="detail-title">
+    <div class="dialog-head"><h2 id="detail-title"></h2><button id="close" class="close" type="button" aria-label="Close">×</button></div>
+    <div id="detail-body"></div>
+    <div id="detail-actions" class="dialog-actions"></div>
+  </dialog>
+  <template id="idle">
+    <p class="explain">Request a quote to check the provider and see what the owner would approve.</p>
+  </template>
+</body>
+</html>
