@@ -16,6 +16,17 @@ const sponsor = '3GQAw764c7QCNcQrZLRLPb4ShozoMan5Lh7yCmMw2y9f76ajbT';
 const amount = '100000';
 const time = () => Math.floor(Date.now() / 1_000);
 
+class LocalExactClient extends ClientScheme {
+  constructor(signer, node) {
+    super(signer);
+    this.node = node;
+  }
+
+  createGrpcClient() {
+    return this.node;
+  }
+}
+
 function requireValue(condition) {
   if (!condition) throw new Error('Purchase terms or payment state differ from the local authorization.');
 }
@@ -55,20 +66,34 @@ async function run() {
     quoteId: quote.quote_id, quoteSha256: request.quote_sha256,
     identityBlock: request.provider.finalized_block, resource, terms, feeCap: fee.max_fee_microccd });
   const context = { purchaseId, expiresAt: deadline, amount, feeLimit: BigInt(fee.max_fee_microccd), log, armed: false };
-  const buyer = new x402Client()
-    .setSpendControls({ allowedAssets: [{ network, asset: 'CCD', maxAmountPerPayment: amount }] })
-    .register(network, new ClientScheme({
-      accountAddress: AccountAddress.fromBase58(payer), signer: basicSigner('buyer'),
-    }, { grpcUrl: 'grpc.testnet.concordium.com:20000', useTls: true }));
-  const payload = await buyer.createPaymentPayload(challenge);
-  const signature = encodePaymentSignatureHeader(payload);
-  const payloadSha256 = createHash('sha256').update(Buffer.from(signature, 'base64')).digest('hex');
-  const bound = await fetch(resource, {
-    headers: { Authorization: 'Bearer ' + token, 'PAYMENT-SIGNATURE': signature },
-    redirect: 'error', signal: AbortSignal.timeout(8_000),
-  });
-  requireValue(bound.status === 202 && (await bound.json()).payload_sha256 === payloadSha256);
-  log('provider_payload_reserved', { payloadSha256 });
+  let phase = 'configure_buyer_signer';
+  let payload;
+  try {
+    const buyer = new x402Client()
+      .setSpendControls({ allowedAssets: [{ network, asset: 'CCD', maxAmountPerPayment: amount }] })
+      .register(network, new LocalExactClient({
+        accountAddress: AccountAddress.fromBase58(payer), signer: basicSigner('buyer'),
+      }, node));
+    phase = 'create_payment_payload';
+    log('buyer_payload_started', {});
+    payload = await buyer.createPaymentPayload(challenge);
+    phase = 'encode_payment_payload';
+    const signature = encodePaymentSignatureHeader(payload);
+    const payloadSha256 = createHash('sha256').update(Buffer.from(signature, 'base64')).digest('hex');
+    phase = 'reserve_provider_payload';
+    log('buyer_payload_created', {});
+    requireValue(time() < deadline);
+    const bound = await fetch(resource, {
+      headers: { Authorization: 'Bearer ' + token, 'PAYMENT-SIGNATURE': signature },
+      redirect: 'error', signal: AbortSignal.timeout(8_000),
+    });
+    log('provider_reservation_response', { status: bound.status });
+    requireValue(bound.status === 202 && (await bound.json()).payload_sha256 === payloadSha256);
+    log('provider_payload_reserved', { payloadSha256 });
+  } catch (error) {
+    log('buyer_prepare_failed', { phase, grpcCode: Number.isInteger(error?.code) ? error.code : undefined });
+    throw error;
+  }
   requireValue(time() < deadline);
 
   // The official facilitator runs inside the owner's process and has no network listener.
