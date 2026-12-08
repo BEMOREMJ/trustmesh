@@ -1,4 +1,5 @@
 const testnetGenesis = "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796";
+const buyer = "3HA8HjQA6txkABZK5m7CegcafdsuhKm2E5WbPQeBhDiyAhinuN";
 const status = document.getElementById("wallet-status");
 const network = document.getElementById("network");
 const account = document.getElementById("account");
@@ -6,53 +7,57 @@ const connect = document.getElementById("connect");
 let wallet;
 let connectionRevision = 0;
 
+function setSelection(detail) {
+  window.dispatchEvent(new CustomEvent("trustmesh:wallet", {detail}));
+}
+
 function resetConnection(message) {
   connectionRevision += 1;
   status.textContent = message;
   network.textContent = "Waiting for connection";
   account.textContent = "Waiting for connection";
+  setSelection(null);
 }
 
 function discover() {
   const provider = window.concordium;
-  if (wallet || !provider || typeof provider.connect !== "function"
-      || typeof provider.getSelectedChain !== "function") return;
+  if (wallet || !provider || typeof provider.requestAccounts !== "function" ||
+      typeof provider.getSelectedChain !== "function") return;
   wallet = provider;
-  status.textContent = "Wallet detected. Connect to check the network and account.";
+  status.textContent = "Wallet detected. Choose the buyer account ending in yAhinuN.";
   document.getElementById("sponsored").textContent = typeof wallet.sendSponsoredTransaction === "function"
-    ? "sendSponsoredTransaction available"
-    : "sendSponsoredTransaction unavailable";
+    ? "sendSponsoredTransaction available" : "sendSponsoredTransaction unavailable";
   document.getElementById("sign-only").textContent = typeof wallet.signTransaction === "function"
-    ? "signTransaction detected. Its behavior is unverified."
-    : "No supported sign-only method detected";
-  wallet.on?.("accountChanged", () => resetConnection("Account changed. Connect again to check it."));
+    ? "signTransaction detected. Its behavior is unverified." : "No supported sign-only method detected";
+  wallet.on?.("accountChanged", () => resetConnection("Account changed. Choose the buyer account again."));
   wallet.on?.("accountDisconnected", () => resetConnection("Wallet disconnected."));
-  wallet.on?.("chainChanged", () => resetConnection("Network changed. Connect again to check it."));
+  wallet.on?.("chainChanged", () => resetConnection("Network changed. Choose the buyer account again."));
   connect.disabled = false;
 }
 
 connect.addEventListener("click", async () => {
   if (!wallet) return;
-  resetConnection("Waiting for the wallet connection prompt…");
+  resetConnection("Choose only the buyer account in the wallet popup.");
   const revision = connectionRevision;
   connect.disabled = true;
   try {
-    const address = await wallet.connect();
+    const addresses = await wallet.requestAccounts();
     const genesis = await wallet.getSelectedChain();
     if (revision !== connectionRevision) return;
-    if (typeof address !== "string" || !address) {
-      resetConnection("The wallet returned no connected account.");
-      return;
-    }
     if (genesis?.toLowerCase() !== testnetGenesis) {
-      status.textContent = "Select Concordium Testnet and connect again.";
+      status.textContent = "Select Concordium Testnet and try again.";
       network.textContent = genesis ? "Wrong network" : "Network unavailable";
-      account.textContent = "Ignored until Testnet is selected";
       return;
     }
     network.textContent = "Concordium Testnet";
-    account.textContent = address.slice(0, 8) + "…" + address.slice(-6);
-    status.textContent = "Testnet wallet connected. No transaction was requested.";
+    if (!Array.isArray(addresses) || addresses.length !== 1 || addresses[0] !== buyer) {
+      status.textContent = "Choose only the buyer account ending in yAhinuN.";
+      account.textContent = "Buyer account not verified";
+      return;
+    }
+    account.textContent = buyer.slice(0, 8) + "…" + buyer.slice(-7);
+    status.textContent = "Buyer account verified on Concordium Testnet. No transaction was requested.";
+    setSelection({account: buyer, genesis: testnetGenesis});
   } catch {
     if (revision === connectionRevision) resetConnection("Connection canceled or unavailable. Try again when the wallet is unlocked.");
   } finally {

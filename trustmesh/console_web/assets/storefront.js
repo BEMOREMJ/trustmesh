@@ -54,8 +54,9 @@ function showCatalog(services) {
     const control = link("Choose service", "/?service=" + encodeURIComponent(service.id));
     control.setAttribute("aria-label", "Choose " + service.title);
     footer.append(element("strong", money(service.price_microccd)), control);
+    if (service.testnet_candidate) footer.append(link("Wallet checkout dry run", "/sponsor-first"));
     card.append(
-      element("span", service.testnet_candidate ? "Testnet pilot candidate" : "Rehearsal only", "quiet-label"),
+      element("span", service.testnet_candidate ? "Private wallet pilot" : "Rehearsal only", "quiet-label"),
       element("h2", service.title), element("p", service.description, "explain"), footer,
     );
     return card;

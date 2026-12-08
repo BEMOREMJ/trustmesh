@@ -22,6 +22,7 @@ from .fixtures import (
 )
 from .policy import denial_reason, digest
 from .store import Store
+from . import sponsor_first
 from .workflow import Workflow, verified_quote
 
 WEB = Path(__file__).with_name("console_web")
@@ -153,12 +154,14 @@ async def lifespan(app):
         db.execute("""CREATE TABLE IF NOT EXISTS rehearsal_settlements (
             attempt_id TEXT PRIMARY KEY REFERENCES attempts(id), receipt TEXT NOT NULL
         )""")
+    sponsor_first.initialize(store)
     app.state.store = store
     yield
 
 
 app = FastAPI(title="TrustMesh Workspace", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
+app.include_router(sponsor_first.router)
 
 
 @app.get("/api/services")
@@ -249,6 +252,11 @@ def workspace():
 @app.get("/wallet-check", include_in_schema=False)
 def wallet_check():
     return FileResponse(WEB / "wallet-check.html")
+
+
+@app.get("/sponsor-first", include_in_schema=False)
+def sponsor_first_checkout():
+    return FileResponse(WEB / "sponsor-first.html")
 
 
 app.mount("/assets", StaticFiles(directory=WEB / "assets"), name="workspace-assets")

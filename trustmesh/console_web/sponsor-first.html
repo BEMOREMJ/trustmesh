@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Westlands wallet checkout | TrustMesh</title>
+  <link rel="stylesheet" href="/assets/workspace.css">
+  <script type="module" src="/assets/sponsor-first.js"></script>
+  <script type="module" src="/assets/wallet-check.js"></script>
+</head>
+<body>
+  <header class="topbar"><div class="frame nav">
+    <a class="brand" href="/">TrustMesh</a>
+    <nav aria-label="TrustMesh"><a href="/">Services</a><a href="/recorded">Recorded Testnet purchase</a></nav>
+  </div></header>
+  <main class="frame">
+    <section class="heading">
+      <span class="mode">No-funds checkout</span>
+      <h1>Westlands café location report</h1>
+      <p>TrustMesh sponsor-first checkout with x402 quote negotiation.</p>
+    </section>
+    <div class="layout">
+      <section class="card">
+        <h2>Concordium Wallet for Web</h2>
+        <p id="wallet-status" role="status">Looking for the wallet extension…</p>
+        <dl class="details">
+          <div><dt>Network</dt><dd id="network">Waiting for connection</dd></div>
+          <div><dt>Account</dt><dd id="account">Waiting for connection</dd></div>
+          <div><dt>Sponsored send method</dt><dd id="sponsored">Waiting for extension</dd></div>
+          <div hidden><dt>Native sign-only method</dt><dd id="sign-only"></dd></div>
+        </dl>
+        <p><button id="connect" class="button primary" type="button" disabled>Choose buyer account</button></p>
+        <p class="field-hint">This checkout never asks the wallet to sign or send funds.</p>
+      </section>
+      <section class="card">
+        <h2>Checkout</h2>
+        <p class="explain">This drill uses a fixture provider, fee schedule, and ledger. Funded checkout is disabled.</p>
+        <p id="error" role="alert" hidden></p>
+        <form id="conditions">
+          <p>Task data shared in the rehearsal: <strong>Westlands</strong> and <strong>Café</strong>.</p>
+          <label for="cap">Spending cap in test CCD</label>
+          <div class="input-wrap"><input id="cap" inputmode="decimal" value="0.15" required></div>
+          <p><label><input type="checkbox" required> Allow these task details</label></p>
+          <button id="get-quote" class="button primary" disabled>Get 0.10 test CCD quote</button>
+        </form>
+        <div id="checkout-result" aria-live="polite"></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
