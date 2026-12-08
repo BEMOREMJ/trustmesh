@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 import httpx
 
 from .contracts import DiscoveryPort, IdentityRejected, Intent, PaymentRequest, Policy, Provider, Quote, ReportInput, SERVICE, SponsorPolicy
-from .identity import ConcordiumDiscovery, IdentityPin
+from .identity import ConcordiumDiscovery, IdentityPin, badge_for
 from .policy import denial_reason, digest
 from .purchase_api import BUYER_CAP, CARD, ORIGIN, PAYER, RECIPIENT, SPONSOR, QuoteOffer
 from .registry import NODE_READER, read_finalized_agent
@@ -30,6 +30,11 @@ class PinnedDiscovery(ConcordiumDiscovery):
         if provider.card_sha256 != CARD:
             raise IdentityRejected("anchored card release changed")
         return provider
+
+
+class DirectPinnedDiscovery(PinnedDiscovery):
+    def discover(self) -> str:
+        return badge_for(self.pin.token_id)
 
 
 class ProviderHTTP:
@@ -117,6 +122,8 @@ def main() -> None:
     parser.add_argument("--registry-reader", type=Path, default=NODE_READER)
     parser.add_argument("--purchase-id", type=UUID, default=None)
     parser.add_argument("--verify-revoked", action="store_true")
+    parser.add_argument("--direct", action="store_true",
+                        help="Select the pinned provider directly and verify it against finalized Testnet state")
     args = parser.parse_args()
     reader = partial(read_finalized_agent, reader=args.registry_reader)
     if args.verify_revoked:
@@ -129,8 +136,9 @@ def main() -> None:
         print(json.dumps({"token": 44, "network": record.network, "status": record.status,
                           "finalized_block": record.finalized_block, "submitted": False}))
         return
-    discovery = PinnedDiscovery(IdentityPin(token_id=1980, provider_origin=ORIGIN,
-                                            owner=RECIPIENT, recipient=RECIPIENT), reader)
+    discovery_type = DirectPinnedDiscovery if args.direct else PinnedDiscovery
+    discovery = discovery_type(IdentityPin(token_id=1980, provider_origin=ORIGIN,
+                                           owner=RECIPIENT, recipient=RECIPIENT), reader)
     intent = Intent(purchase_id=args.purchase_id or uuid4(), buyer=PAYER, service=SERVICE, inputs=INPUTS)
     # Preflight uses a placeholder fee cap because it performs no signing or fee estimate.
     sponsor = SponsorPolicy(revision="stage04-preview", sponsor=SPONSOR, max_fee_microccd=1)
@@ -138,6 +146,7 @@ def main() -> None:
         with httpx.Client(trust_env=False, timeout=8) as client:
             output = preflight(discovery, ProviderHTTP(client, getpass("Existing provider token: ")),
                                intent, sponsor, lambda: int(time.time()))
+            output["discovery_mode"] = "pinned_direct" if args.direct else "mcp_rest"
             print(json.dumps(output, indent=2))
     except (IdentityRejected, QuoteUnavailable, ChallengeRejected) as exc:
         parser.exit(1, f"Stage 04 preflight stopped. {exc}\n")
