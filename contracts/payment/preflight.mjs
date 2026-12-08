@@ -63,5 +63,6 @@ try {
   if (!balancesCoverEstimate || underFeeLimit === false) process.exitCode = 1;
 } catch (error) {
   console.error('Read-only preflight failed: ' + (error instanceof Error ? error.message : 'unknown error'));
-  process.exitCode = 1;
+  // gRPC DEADLINE_EXCEEDED and UNAVAILABLE are retryable for these reads.
+  process.exitCode = [4, 14].includes(error?.code) ? 75 : 1;
 }
