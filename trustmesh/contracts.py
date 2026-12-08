@@ -1,7 +1,7 @@
 from typing import Annotated, Literal, Protocol
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
 
 NETWORK = "ccd:4221332d34e1694168c2a0c0b3fd0f27"
 SERVICE = "nairobi-market-location-v1"
@@ -10,7 +10,7 @@ Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,100}$")]
 Money = Annotated[int, Field(gt=0, le=2**64 - 1)]
 Timestamp = Annotated[int, Field(gt=0)]
 Network = Literal["ccd:4221332d34e1694168c2a0c0b3fd0f27"]
-Service = Literal["nairobi-market-location-v1"]
+Service = Literal["nairobi-market-location-v1", "cafe-competitors-v1", "cafe-suppliers-v1"]
 
 
 class Record(BaseModel):
@@ -22,17 +22,32 @@ class ReportInput(Record):
     category: Literal["cafe"]
 
 
+class SupplierInput(Record):
+    product_category: Literal["coffee"]
+    delivery_area: Literal["Westlands"]
+
+
+TaskInput = ReportInput | SupplierInput
+
+
 class Intent(Record):
     purchase_id: UUID
     buyer: Identifier
     service: Service
-    inputs: ReportInput
+    inputs: TaskInput
+
+    @model_validator(mode="after")
+    def check_service_inputs(self):
+        expected_type = SupplierInput if self.service == "cafe-suppliers-v1" else ReportInput
+        if not isinstance(self.inputs, expected_type):
+            raise ValueError("Task data does not match the requested service")
+        return self
 
 
 class Policy(Record):
     revision: Identifier
     service: Service
-    allowed_inputs: ReportInput
+    allowed_inputs: TaskInput
     price_cap_microccd: Money
     asset: Literal["CCD"]
     approval: Literal["automatic_within_cap", "required"]
@@ -116,7 +131,7 @@ class Report(Record):
     schema_version: Literal["1"]
     report_id: UUID
     purchase_id: UUID
-    inputs: ReportInput
+    inputs: TaskInput
     evidence_basis: Literal["synthetic_fixture", "attributed_public_observation"]
     source: str
     indicators: tuple[str, ...]

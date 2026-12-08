@@ -141,4 +141,6 @@ Run `python -m uvicorn trustmesh.console:app --host 127.0.0.1 --port 8765` using
 
 Quotes, approvals, simulated receipts and reports persist in the ignored `.preview/rehearsals.sqlite3` database. Set `TRUSTMESH_PREVIEW_DB` to choose a separate preview database. A saved purchase URL reloads the original result from that database.
 
+The storefront offers one Testnet pilot candidate and two additional synthetic services. All storefront checkout uses the no-funds rehearsal, including the Testnet candidate. Purchase activity and recorded Testnet evidence have separate views.
+
 The recorded Testnet view serves selected fields from the accepted Stage 04 buyer record, including the original synthetic report. Its SHA-256 matches the funded report digest. The view serves historical data and never contacts the Testnet signer or hosted provider.

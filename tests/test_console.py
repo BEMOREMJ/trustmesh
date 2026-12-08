@@ -58,6 +58,34 @@ def test_console_blocks_denials_and_expired_quotes(tmp_path, monkeypatch):
         assert expired["payment_calls"] == 0
 
 
+def test_storefront_services_use_scoped_inputs_and_distinct_reports(tmp_path, monkeypatch):
+    monkeypatch.setenv("TRUSTMESH_PREVIEW_DB", str(tmp_path / "preview.sqlite3"))
+    with TestClient(console.app) as client:
+        assert client.get("/").status_code == 200
+        assert client.get("/activity").status_code == 200
+        services = {entry["id"]: entry for entry in client.get("/api/services").json()}
+        assert len(services) == 3
+        assert sum(entry["testnet_candidate"] for entry in services.values()) == 1
+
+        for service_id, price, expected_inputs in (
+            ("nairobi-market-location-v1", 100_000, {"area": "Westlands", "category": "cafe"}),
+            ("cafe-competitors-v1", 80_000, {"area": "Westlands", "category": "cafe"}),
+            ("cafe-suppliers-v1", 120_000, {"product_category": "coffee", "delivery_area": "Westlands"}),
+        ):
+            draft = client.post("/api/rehearsals", json={
+                "scenario": "standard", "cap_microccd": 150_000, "service": service_id,
+            }).json()
+            assert draft["quote"]["intent"]["inputs"] == expected_inputs
+            assert draft["quote"]["price_microccd"] == price
+            route = f"/api/rehearsals/{draft['purchase_id']}"
+            paid = client.post(route + "/approve", json={"quote_sha256": draft["quote_sha256"]}).json()
+            assert paid["service"] == service_id
+            assert paid["result"]["report"]["inputs"] == expected_inputs
+            assert paid["result"]["receipt"]["amount_microccd"] == price
+            assert paid["payment_calls"] == 1
+            assert client.get(route).json()["result"] == paid["result"]
+
+
 def test_recorded_report_matches_the_funded_digest():
     data = json.loads((console.WEB / "assets" / "recorded-purchase.json").read_text(encoding="utf-8"))
     result = data["result"]

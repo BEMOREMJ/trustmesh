@@ -128,6 +128,8 @@ function timeline(progress, recorded = false) {
 
 function renderPurchase(item, reopened = false) {
   id("cap").value = String(item.cap_microccd / 1000000);
+  id("title").textContent = item.service_title;
+  id("request-fields").replaceWith(Object.assign(fields(item.disclosure, "task"), {id: "request-fields"}));
   const {quote, provider, result, reason} = item;
   const revoked = reason === "invalid_provider";
   const expired = reason === "quote_expiry_invalid";
@@ -201,8 +203,8 @@ function reviewQuote(item) {
   error.role = "alert";
   error.hidden = true;
   content.append(message, fields([
-    ["Service", "Westlands café location report"],
-    ["Shared task data", "Westlands · Café"],
+    ["Service", item.service_title],
+    ...item.disclosure,
     ["Price", money(quote.price_microccd)],
     ["Spending cap", money(item.cap_microccd)],
     ["Rehearsal sponsor fee cap", money(item.sponsor_cap_microccd)],
@@ -255,7 +257,7 @@ function showReport(item, recorded) {
   content.append(node("p", report.limitation, "explain"), node("h3", "Indicators"), indicators,
     node("h3", "Assessment"), node("p", report.assessment),
     fields([["Report ID", report.report_id, true], ["Report SHA-256", hash, true]]));
-  openDetail(recorded ? "Recorded synthetic report" : "Synthetic café location report", content);
+  openDetail(recorded ? "Recorded synthetic report" : item.service_title, content);
 }
 
 function showReceipt(item, recorded) {
@@ -344,6 +346,8 @@ async function renderCurrentRoute() {
   showAlert();
   if (!match) {
     id("cap").value = "0.15";
+    id("title").textContent = "Westlands café location report";
+    id("request-fields").replaceWith(Object.assign(fields([["Location", "Westlands"], ["Business type", "Café"]], "task"), {id: "request-fields"}));
     setStatus("Ready to request");
     decisionBody.replaceChildren(id("idle").content.cloneNode(true));
     actions.replaceChildren();

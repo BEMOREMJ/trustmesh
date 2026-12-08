@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException, Response
 from pydantic import HttpUrl
 
-from .contracts import Digest, Intent, NETWORK, Quote, Record
+from .contracts import Digest, Intent, NETWORK, Quote, Record, SERVICE
 from .identity import badge_for
 from .provider_store import PostgresProviderStore
 from .store import Store
@@ -48,6 +48,8 @@ class PurchaseAPI:
     def quote(self, intent: Intent) -> QuoteOffer:
         if intent.buyer != PAYER:
             raise ValueError("unknown demo payer")
+        if intent.service != SERVICE:
+            raise ValueError("service unavailable on this provider")
         with self.store.transaction() as db:
             row = db.execute("SELECT offer FROM provider_quotes WHERE purchase_id = ?",
                              (str(intent.purchase_id),)).fetchone()
