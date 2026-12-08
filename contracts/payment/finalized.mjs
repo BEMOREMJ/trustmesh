@@ -4,14 +4,22 @@ import { CONCORDIUM_TESTNET_CAIP2 as network } from '@x402/concordium';
 
 const genesis = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
 const [txHash] = process.argv.slice(2);
+const checkNetwork = txHash === '--check-network';
 
 try {
-  if (process.argv.length !== 3 || !/^[a-f0-9]{64}$/.test(txHash)) throw new Error('Expected a transaction hash');
+  if (process.argv.length !== 3 || (!checkNetwork && !/^[a-f0-9]{64}$/.test(txHash))) {
+    throw new Error('Expected a transaction hash or --check-network');
+  }
   const node = new ConcordiumGRPCNodeClient(
     'grpc.testnet.concordium.com', 20000, credentials.createSsl(), { timeout: 6_000 },
   );
   const consensus = await node.getConsensusStatus();
   if (BlockHash.toHexString(consensus.genesisBlock) !== genesis) throw new Error('Unexpected Testnet genesis');
+  if (checkNetwork) {
+    const proof = { network, finalized_block: BlockHash.toHexString(consensus.lastFinalizedBlock) };
+    await new Promise(resolve => process.stdout.write(JSON.stringify(proof) + '\n', resolve));
+    process.exit(0);
+  }
   let result;
   try {
     result = await node.getBlockItemStatus(TransactionHash.fromHexString(txHash));

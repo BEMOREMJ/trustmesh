@@ -14,6 +14,7 @@ from pydantic import HttpUrl
 
 from .contracts import Digest, Intent, NETWORK, Quote, Record
 from .identity import badge_for
+from .provider_store import PostgresProviderStore
 from .store import Store
 
 ORIGIN = HttpUrl("https://trustmesh-provider-testnet.onrender.com/")
@@ -35,7 +36,7 @@ class QuoteOffer(Record):
 
 @dataclass(frozen=True)
 class PurchaseAPI:
-    store: Store
+    store: Store | PostgresProviderStore
     clock: Callable[[], int] = lambda: int(time.time())
     price_microccd: int = PRICE
 
@@ -96,10 +97,17 @@ class PurchaseAPI:
 
 
 def configured_purchases(card_digest: str | None, token: str | None) -> PurchaseAPI | None:
+    database_url = os.getenv("TRUSTMESH_PROVIDER_DATABASE_URL")
     configured_path = os.getenv("TRUSTMESH_PROVIDER_DB")
-    if not configured_path:
+    if not database_url and not configured_path:
         return None
+    if card_digest != CARD or not token:
+        raise ValueError("purchase routes require the anchored card and buyer authentication")
+    if database_url:
+        if not database_url.startswith(("postgres://", "postgresql://")):
+            raise ValueError("provider database URL must use PostgreSQL")
+        return PurchaseAPI(PostgresProviderStore(database_url))
     path = Path(configured_path)
-    if card_digest != CARD or not token or not path.is_absolute() or not path.parent.is_dir():
-        raise ValueError("purchase routes require the anchored card, buyer authentication and an absolute state path")
+    if not path.is_absolute() or not path.parent.is_dir():
+        raise ValueError("provider SQLite requires an absolute state path")
     return PurchaseAPI(Store(path))

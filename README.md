@@ -96,18 +96,30 @@ persists the receipt and report, and returns the report with
 `PAYMENT-RESPONSE`. The authenticated confirmation and 202 are TrustMesh
 extensions to the one-request x402 flow. No facilitator port is opened.
 
-Keep the paid candidate disabled until its separate deployment and credential
-provisioning are approved. It needs a distinct high-entropy
-`TRUSTMESH_CONFIRMATION_TOKEN` on Render, a persistent SQLite path, the pinned
-Node dependencies from `contracts/payment/package-lock.json` and connectivity
-from Render to the Testnet node. Install using `npm ci --prefix contracts/payment`.
-Review the dependency audit in an npm-connected environment before enabling
-the confirmation endpoint. Never store either signing key on Render.
+The hosted paid path uses PostgreSQL. Set
+`TRUSTMESH_PROVIDER_DATABASE_URL` to the dedicated Render Postgres internal
+connection URL. With the confirmation token unset, repeat the unpaid preflight
+to check the database-backed deployment. PostgreSQL takes precedence over
+`TRUSTMESH_PROVIDER_DB`. Start with a fresh purchase so the earlier temporary
+SQLite quote does not need migration.
+
+After paid deployment approval, the Render build needs
+`pip install -r requirements.txt && npm ci --omit=dev --prefix contracts/payment`.
+Review the dependency audit from a connected environment before enabling
+the confirmation endpoint. Set a distinct high-entropy
+`TRUSTMESH_CONFIRMATION_TOKEN` on Render and give the same token to the
+owner's local checkout through its private prompt. The paid app requires
+PostgreSQL and checks the node's Testnet genesis and latest finalized block
+before serving. Never store either signing key on Render.
 
 Once hosted preflight succeeds, run `node contracts/payment/preflight.mjs BUYER SPONSOR`
 with the two public addresses to estimate the fee and check account balances.
 Agree a fresh cap and get approval for one new transfer before running
 `python -m trustmesh.stage04_checkout pay --state .stage04-runtime --max-fee-microccd APPROVED_INTEGER`.
+If the Concordium REST discovery service rejects the pinned badge lookup, the
+checkout accepts `--direct` and still verifies finalized identity and the
+anchored Agent Card. Use `--registry-reader` with the path to the working
+Stage 02 reader if its Node dependencies live in a separate checkout.
 The owner enters the local keys and explicitly approves the displayed quote.
 The checkout prints the purchase ID before the signing step.
 

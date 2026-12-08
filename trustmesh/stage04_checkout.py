@@ -21,7 +21,7 @@ from .policy import denial_reason, digest
 from .provider_settlement import Confirmation, Delivery
 from .purchase_api import ORIGIN, PAYER, PRICE, RECIPIENT, SPONSOR
 from .registry import NODE_READER, read_finalized_agent
-from .stage04 import INPUTS, POLICY, PinnedDiscovery, ProviderHTTP
+from .stage04 import DirectPinnedDiscovery, INPUTS, POLICY, PinnedDiscovery, ProviderHTTP
 from .store import Store
 from .workflow import DeliveryUnavailable, QuoteUnavailable, Workflow, verified_quote
 from .x402 import ChallengeCheckedPayment, ChallengeRejected
@@ -138,6 +138,7 @@ def main() -> None:
     parser.add_argument("--purchase-id", type=UUID)
     parser.add_argument("--max-fee-microccd", type=int)
     parser.add_argument("--registry-reader", type=Path, default=NODE_READER)
+    parser.add_argument("--direct", action="store_true", help="Select the pinned provider and verify finalized identity")
     args = parser.parse_args()
     paying = args.mode == "pay"
     if paying and (not sys.stdin.isatty() or not args.max_fee_microccd or not 0 < args.max_fee_microccd < 2**53):
@@ -154,7 +155,8 @@ def main() -> None:
         if paying and db.execute("SELECT 1 FROM attempts LIMIT 1").fetchone():
             parser.exit(1, "An attempt already exists in this directory. Reconcile it first.\n")
     print(json.dumps({"purchase_id": purchase_id, "mode": args.mode}), flush=True)
-    discovery = PinnedDiscovery(IdentityPin(token_id=1980, provider_origin=ORIGIN, owner=RECIPIENT,
+    discovery_type = DirectPinnedDiscovery if args.direct else PinnedDiscovery
+    discovery = discovery_type(IdentityPin(token_id=1980, provider_origin=ORIGIN, owner=RECIPIENT,
                                             recipient=RECIPIENT),
                                 partial(read_finalized_agent, reader=args.registry_reader))
     clock = lambda: int(time.time())

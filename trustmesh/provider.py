@@ -20,6 +20,7 @@ from .identity import (
 from .concordium_settlement import ConcordiumSettlementNode
 from .provider_settlement import Confirmation, ProviderSettlement
 from .purchase_api import PAYER, PurchaseAPI, configured_purchases
+from .provider_store import PostgresProviderStore
 from .x402 import _unique_object
 
 WELL_KNOWN = "/.well-known/agent-card.json"
@@ -218,14 +219,14 @@ def configured_app() -> FastAPI:
     confirmation = os.environ.get("TRUSTMESH_CONFIRMATION_TOKEN")
     settlement = None
     if confirmation:
-        if purchases is None or confirmation == token or len(confirmation) < 32:
-            raise ValueError("settlement requires durable purchase storage and a distinct confirmation secret")
-        settlement = ProviderSettlement(purchases, ConcordiumSettlementNode().read)
+        if (purchases is None or not isinstance(purchases.store, PostgresProviderStore)
+                or confirmation == token or len(confirmation) < 32):
+            raise ValueError("hosted settlement requires PostgreSQL and a distinct confirmation secret")
+        node = ConcordiumSettlementNode()
+        node.require_network()
+        settlement = ProviderSettlement(purchases, node.read)
     return create_app(Path(os.environ.get("TRUSTMESH_CARD_DIRECTORY", "cards")),
                       digest, token, purchases, settlement, confirmation)
-
-
-app = configured_app()
 
 
 def main() -> None:
@@ -255,3 +256,6 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+else:
+    # Render generates the card before exporting its digest and importing the ASGI app.
+    app = configured_app()

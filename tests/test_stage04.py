@@ -1,5 +1,6 @@
 import base64
 import json
+import os
 from uuid import uuid4
 
 import pytest
@@ -8,8 +9,9 @@ from pydantic import HttpUrl
 
 from trustmesh.contracts import Approval, Intent, NETWORK, Receipt, SERVICE, SponsorPolicy
 from trustmesh.fixtures import FixtureDiscovery, FixtureFulfillment, FixturePayment, NOW, PROVIDER
-from trustmesh.provider import create_app
+from trustmesh.provider import configured_app, create_app
 from trustmesh.provider_settlement import Confirmation, ProviderSettlement
+from trustmesh.provider_store import PostgresProviderStore
 from trustmesh.policy import digest
 from trustmesh.purchase_api import BADGE, CARD, ORIGIN, PAYER, RECIPIENT, SPONSOR, PurchaseAPI
 from trustmesh.stage04 import INPUTS, POLICY, ProviderHTTP, preflight
@@ -19,8 +21,21 @@ from trustmesh.workflow import QuoteUnavailable, Workflow
 from trustmesh.x402 import ChallengeCheckedPayment, ChallengeRejected
 
 
-@pytest.fixture
-def demo(tmp_path):
+POSTGRES_TEST_URL = os.getenv("TRUSTMESH_TEST_PROVIDER_DATABASE_URL")
+
+
+def test_sqlite_configuration_cannot_enable_paid_routes(tmp_path, monkeypatch):
+    monkeypatch.setenv("TRUSTMESH_CARD_DIGEST", CARD)
+    monkeypatch.setenv("TRUSTMESH_PROVIDER_TOKEN", "fixture-token")
+    monkeypatch.setenv("TRUSTMESH_PROVIDER_DB", str(tmp_path / "temporary.sqlite3"))
+    monkeypatch.delenv("TRUSTMESH_PROVIDER_DATABASE_URL", raising=False)
+    monkeypatch.setenv("TRUSTMESH_CONFIRMATION_TOKEN", "a-distinct-fixture-token-of-at-least-32-bytes")
+    with pytest.raises(ValueError, match="hosted settlement requires PostgreSQL"):
+        configured_app()
+
+
+@pytest.fixture(params=["sqlite", "postgres"] if POSTGRES_TEST_URL else ["sqlite"])
+def demo(tmp_path, request):
     db = tmp_path / "provider.sqlite3"
     clock = [NOW]
     provider = PROVIDER.model_copy(update={
@@ -31,7 +46,8 @@ def demo(tmp_path):
     sponsor = SponsorPolicy(revision="fixture", sponsor=SPONSOR, max_fee_microccd=1)
 
     def start(price=100_000, receipt_reader=None):
-        api = PurchaseAPI(Store(db), lambda: clock[0], price_microccd=price)
+        store = PostgresProviderStore(POSTGRES_TEST_URL) if request.param == "postgres" else Store(db)
+        api = PurchaseAPI(store, lambda: clock[0], price_microccd=price)
         settlement = ProviderSettlement(api, receipt_reader) if receipt_reader else None
         app = create_app(tmp_path, CARD, "fixture-token", api, settlement, "fixture-confirmation")
         return TestClient(app, base_url=str(ORIGIN))

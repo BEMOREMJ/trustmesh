@@ -5,12 +5,22 @@ import subprocess
 from pathlib import Path
 from uuid import UUID
 
-from .contracts import PaymentRequest, Receipt
+from .contracts import NETWORK, PaymentRequest, Receipt
 
 NODE_READER = Path(__file__).resolve().parent.parent / "contracts" / "payment" / "finalized.mjs"
 
 
 class ConcordiumSettlementNode:
+    def require_network(self) -> None:
+        try:
+            response = subprocess.run(
+                ["node", str(NODE_READER), "--check-network"], capture_output=True, check=True, timeout=12,
+            )
+            if json.loads(response.stdout)["network"] != NETWORK:
+                raise ValueError("unexpected network")
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            raise RuntimeError("paid routes require a reachable Concordium Testnet node") from None
+
     def finalized_receipt(self, request: PaymentRequest, tx_hash: str) -> Receipt | None:
         return self.read(tx_hash, request.attempt_id, request.quote_sha256)
 
