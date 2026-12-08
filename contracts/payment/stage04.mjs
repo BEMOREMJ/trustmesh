@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { appendFileSync, closeSync, openSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { AccountAddress } from '@concordium/web-sdk';
 import { CONCORDIUM_TESTNET_CAIP2 as network } from '@x402/concordium';
 import { ExactConcordiumScheme as ClientScheme } from '@x402/concordium/exact/client';
@@ -16,7 +18,7 @@ const sponsor = '3GQAw764c7QCNcQrZLRLPb4ShozoMan5Lh7yCmMw2y9f76ajbT';
 const amount = '100000';
 const time = () => Math.floor(Date.now() / 1_000);
 
-class LocalExactClient extends ClientScheme {
+export class LocalExactClient extends ClientScheme {
   constructor(signer, node) {
     super(signer);
     this.node = node;
@@ -121,12 +123,14 @@ async function run() {
   log('facilitator_settle', { success: true, hash: result.transaction });
 }
 
-const watchdog = setTimeout(() => process.exit(2), 110_000).unref();
-try {
-  await run();
-} catch {
-  console.error('The local Stage 04 signer stopped. Reconcile the recorded attempt before taking further action.');
-  process.exitCode = 1;
-} finally {
-  clearTimeout(watchdog);
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const watchdog = setTimeout(() => process.exit(2), 110_000).unref();
+  try {
+    await run();
+  } catch {
+    console.error('The local Stage 04 signer stopped. Reconcile the recorded attempt before taking further action.');
+    process.exitCode = 1;
+  } finally {
+    clearTimeout(watchdog);
+  }
 }
