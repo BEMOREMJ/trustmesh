@@ -8,10 +8,11 @@ import { CONCORDIUM_TESTNET_CAIP2 as network } from '@x402/concordium';
 const recipient = '3J3EkuncTnNJeFZzcyCvuPZhS2QH1dCvDpA3b3P5Su381Eay9Y';
 const genesis = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
 const amountMicroCCD = 100_000n;
-const [buyer, sponsor] = process.argv.slice(2);
+const [buyer, sponsor, maxFee] = process.argv.slice(2);
 
-if (process.argv.length !== 4 || new Set([buyer, sponsor, recipient]).size !== 3) {
-  console.error('Usage: node preflight.mjs BUYER_PUBLIC_ADDRESS SPONSOR_PUBLIC_ADDRESS');
+if (![4, 5].includes(process.argv.length) || new Set([buyer, sponsor, recipient]).size !== 3
+    || (maxFee !== undefined && !/^[1-9][0-9]*$/.test(maxFee))) {
+  console.error('Usage: node preflight.mjs BUYER_PUBLIC_ADDRESS SPONSOR_PUBLIC_ADDRESS [MAX_FEE_MICROCCD]');
   process.exit(1);
 }
 
@@ -53,12 +54,13 @@ try {
     ([role, account]) => [role, CcdAmount.toMicroCcd(account.accountAvailableBalance).toString()],
   ));
   const balancesCoverEstimate = BigInt(available.buyer) >= amountMicroCCD && BigInt(available.sponsor) >= fee;
+  const underFeeLimit = maxFee === undefined ? undefined : BigInt(fee) <= BigInt(maxFee);
   console.log(JSON.stringify({
     network, finalizedBlock: BlockHash.toHexString(block), asset: 'CCD', ...addresses,
     amountMicroCCD: amountMicroCCD.toString(), availableMicroCCD: available,
-    energy: energy.value.toString(), estimatedSponsorFeeMicroCCD: fee.toString(), balancesCoverEstimate,
+    energy: energy.value.toString(), estimatedSponsorFeeMicroCCD: fee.toString(), balancesCoverEstimate, maxFeeMicroCCD: maxFee, underFeeLimit,
   }, null, 2));
-  if (!balancesCoverEstimate) process.exitCode = 1;
+  if (!balancesCoverEstimate || underFeeLimit === false) process.exitCode = 1;
 } catch (error) {
   console.error('Read-only preflight failed: ' + (error instanceof Error ? error.message : 'unknown error'));
   process.exitCode = 1;

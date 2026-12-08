@@ -75,10 +75,12 @@ def decode_agent_view(raw: bytes, finalized_block: str) -> FinalizedAgent:
     )
 
 
-def read_finalized_agent(token_id: int, endpoint: str = DEFAULT_NODE) -> FinalizedAgent:
+def read_finalized_agent(
+    token_id: int, endpoint: str = DEFAULT_NODE, *, reader: Path = NODE_READER,
+) -> FinalizedAgent:
     try:
         result = subprocess.run(
-            ["node", str(NODE_READER), str(token_id), endpoint], check=True,
+            ["node", str(reader), str(token_id), endpoint], check=True,
             capture_output=True, timeout=12,
         )
         proof = json.loads(result.stdout)
