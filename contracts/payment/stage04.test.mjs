@@ -86,6 +86,13 @@ test('the Exact SDK uses the supplied nonce reader and sponsors the payment loca
   assert.equal(verification.payer, sender);
   const sponsored = await sponsorSigner.addSponsorSignature(result.payload.signedTransaction);
   await verifySponsoredTransaction(node, roles, context, sponsored);
+  // A browser flow providing sponsorship before the buyer signs cannot enter Exact here.
+  const sponsorOnly = { ...sponsored, signatures: { sponsor: sponsored.signatures.sponsor } };
+  const sponsorFirst = await facilitator.verify({
+    ...result, accepted: requirements, payload: { signedTransaction: sponsorOnly },
+  }, requirements);
+  assert.equal(sponsorFirst.isValid, false);
+  assert.equal(sponsorFirst.invalidReason, 'missing_sender_signature');
   assert.equal(context.sponsorPhase, 'sponsor_signature_verification');
   assert.deepEqual(phases, ['sponsor_fee_guard', 'sponsor_fee_guard', 'sponsor_signature_check']);
 });

@@ -246,4 +246,9 @@ def workspace():
     return FileResponse(WEB / "index.html")
 
 
+@app.get("/wallet-check", include_in_schema=False)
+def wallet_check():
+    return FileResponse(WEB / "wallet-check.html")
+
+
 app.mount("/assets", StaticFiles(directory=WEB / "assets"), name="workspace-assets")
