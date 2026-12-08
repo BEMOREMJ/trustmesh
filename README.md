@@ -96,6 +96,11 @@ persists the receipt and report, and returns the report with
 `PAYMENT-RESPONSE`. The authenticated confirmation and 202 are TrustMesh
 extensions to the one-request x402 flow. No facilitator port is opened.
 
+For the paid provider, use authenticated `GET /ready` with the existing buyer
+bearer to check PostgreSQL and the Concordium Testnet node. It returns HTTP 503
+when settlement is unavailable. Keep `GET /health` as the process liveness
+endpoint.
+
 The hosted paid path uses PostgreSQL. Set
 `TRUSTMESH_PROVIDER_DATABASE_URL` to the dedicated Render Postgres internal
 connection URL. With the confirmation token unset, repeat the unpaid preflight

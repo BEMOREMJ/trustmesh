@@ -7,6 +7,15 @@ from dataclasses import dataclass, field
 class PostgresProviderStore:
     dsn: str = field(repr=False)
 
+    def require_available(self) -> None:
+        import psycopg
+
+        try:
+            with psycopg.connect(self.dsn, connect_timeout=5, options="-c statement_timeout=5000") as connection:
+                connection.execute("SELECT 1 FROM provider_settlements LIMIT 1")
+        except psycopg.Error:
+            raise RuntimeError("paid routes require reachable provider storage") from None
+
     @contextmanager
     def transaction(self):
         import psycopg

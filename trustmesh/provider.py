@@ -5,6 +5,7 @@ import os
 import re
 from pathlib import Path
 from secrets import compare_digest
+from typing import Callable
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -76,6 +77,7 @@ def render_card(pin: IdentityPin) -> bytes:
 def create_app(
     cards: Path, current_digest: str | None, token: str | None, purchases: PurchaseAPI | None = None,
     settlement: ProviderSettlement | None = None, confirmation_token: str | None = None,
+    check_paid_readiness: Callable[[], None] | None = None,
 ) -> FastAPI:
     app = FastAPI(title="TrustMesh provider", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -106,6 +108,17 @@ def create_app(
         supplied = request.headers.get("Authorization", "").encode("utf-8")
         if not expected or not compare_digest(supplied, f"Bearer {expected}".encode("utf-8")):
             raise HTTPException(status_code=401, headers={"WWW-Authenticate": "Bearer"})
+
+    @app.get("/ready")
+    def ready(request: Request) -> dict[str, str]:
+        require_token(request, token)
+        if check_paid_readiness is None:
+            raise HTTPException(status_code=503, detail="Settlement unavailable")
+        try:
+            check_paid_readiness()
+        except RuntimeError:
+            raise HTTPException(status_code=503, detail="Settlement unavailable") from None
+        return {"status": "ready", "mode": "provider"}
 
     if purchases is not None:
         @app.get("/v1/purchases/{purchase_id}/report")
@@ -218,6 +231,7 @@ def configured_app() -> FastAPI:
     purchases = configured_purchases(digest, token)
     confirmation = os.environ.get("TRUSTMESH_CONFIRMATION_TOKEN")
     settlement = None
+    check_paid_readiness = None
     if confirmation:
         if (purchases is None or not isinstance(purchases.store, PostgresProviderStore)
                 or confirmation == token or len(confirmation) < 32):
@@ -225,8 +239,12 @@ def configured_app() -> FastAPI:
         node = ConcordiumSettlementNode()
         node.require_network()
         settlement = ProviderSettlement(purchases, node.read)
+
+        def check_paid_readiness() -> None:
+            purchases.store.require_available()
+            node.require_network()
     return create_app(Path(os.environ.get("TRUSTMESH_CARD_DIRECTORY", "cards")),
-                      digest, token, purchases, settlement, confirmation)
+                      digest, token, purchases, settlement, confirmation, check_paid_readiness)
 
 
 def main() -> None:
