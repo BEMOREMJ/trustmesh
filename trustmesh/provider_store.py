@@ -3,16 +3,15 @@
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
-import psycopg
-from psycopg.rows import dict_row
-
-
 @dataclass(frozen=True)
 class PostgresProviderStore:
     dsn: str = field(repr=False)
 
     @contextmanager
     def transaction(self):
+        import psycopg
+        from psycopg.rows import dict_row
+
         with psycopg.connect(
             self.dsn, row_factory=dict_row, connect_timeout=5,
             options="-c lock_timeout=5000 -c statement_timeout=5000",
