@@ -176,9 +176,6 @@ def configured_app() -> FastAPI:
                       digest, token, configured_purchases(digest, token))
 
 
-app = configured_app()
-
-
 def main() -> None:
     from argparse import ArgumentParser
 
@@ -206,3 +203,7 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+else:
+    # The card generator runs before the host exports its digest. Only ASGI
+    # imports should initialize the purchase routes and open the database.
+    app = configured_app()
