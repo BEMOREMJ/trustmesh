@@ -10,6 +10,12 @@ import { AccountTransactionV1, Payload, Transaction } from '@concordium/web-sdk/
 const GENESIS = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
 const hex = bytes => Buffer.from(bytes).toString('hex');
 
+function blockHashInput(hash) {
+  // The raw gRPC calls take a protobuf input. The SDK exports toBuffer, while
+  // its own protobuf conversion helper is internal.
+  return { blockHashInput: { oneofKind: 'given', given: { value: BlockHash.toBuffer(hash) } } };
+}
+
 export function unsignedTransfer(terms) {
   return Transaction.transfer({
     toAddress: AccountAddress.fromBase58(terms.payee),
@@ -98,7 +104,7 @@ async function observedFee(node, scope, tx, expiry) {
     hashes.push(scope.bestBlock);
   }
   const views = await Promise.all(hashes.map(async hash => {
-    const updates = node.client.getBlockPendingUpdates(BlockHash.toBlockHashInput(hash)).responses;
+    const updates = node.client.getBlockPendingUpdates(blockHashInput(hash)).responses;
     const [info, params, pending] = await Promise.all([
       node.getBlockInfo(hash),
       node.getBlockChainParameters(hash),
@@ -116,7 +122,7 @@ async function observedFee(node, scope, tx, expiry) {
   return observedFeeUpperEstimate(signedEnergy, BigInt(expiry), views);
 }
 
-async function estimate(node, scope, terms) {
+export async function estimate(node, scope, terms) {
   const block = scope.lastFinalizedBlock;
   const buyer = AccountAddress.fromBase58(terms.buyer);
   const sponsor = AccountAddress.fromBase58(terms.sponsor);
@@ -203,7 +209,7 @@ async function blockForNonce(node, scope, terms) {
   return blockAt(node, low);
 }
 
-async function recover(node, scope, terms) {
+export async function recover(node, scope, terms) {
   const tx = unsignedTransfer(terms);
   if (bodyDigest(tx) !== terms.body) throw new Error('Stored transaction changed');
   // The wallet hash accelerates a valid lookup. Recovery also works after a lost wallet response.
@@ -231,7 +237,7 @@ async function recover(node, scope, terms) {
 
 async function readTransfer(node, block, tx, hint) {
   // The pinned RPC wrapper exposes its generated Queries client for raw block items.
-  const entries = node.client.getBlockItems(BlockHash.toBlockHashInput(block)).responses;
+  const entries = node.client.getBlockItems(blockHashInput(block)).responses;
   for await (const item of entries) {
     if (!item.hash || !matchesBody(item, tx)) continue;
     const hash = hex(item.hash.value);

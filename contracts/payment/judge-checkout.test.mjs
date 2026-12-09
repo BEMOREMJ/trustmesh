@@ -1,9 +1,9 @@
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AccountAddress, buildBasicAccountSigner, signMessage } from '@concordium/web-sdk';
+import { AccountAddress, BlockHash, CcdAmount, SequenceNumber, buildBasicAccountSigner, signMessage } from '@concordium/web-sdk';
 import { AccountTransactionV1, Payload, Transaction } from '@concordium/web-sdk/transactions';
-import { matchesBody, observedFeeUpperEstimate, sign, unsignedTransfer, verifyWallet } from './judge-checkout.mjs';
+import { estimate, matchesBody, observedFeeUpperEstimate, recover, sign, unsignedTransfer, verifyWallet } from './judge-checkout.mjs';
 
 const terms = {
   buyer: '3HA8HjQA6txkABZK5m7CegcafdsuhKm2E5WbPQeBhDiyAhinuN',
@@ -15,6 +15,9 @@ const tx = unsignedTransfer(terms);
 const unsigned = Transaction.preFinalized(tx);
 const address = value => ({ value: AccountAddress.toBuffer(AccountAddress.fromBase58(value)) });
 const wrap = value => ({ value });
+const blockHash = BlockHash.fromHexString('01'.repeat(32));
+const bestHash = BlockHash.fromHexString('02'.repeat(32));
+const bodyHash = Buffer.from(AccountTransactionV1.signDigest(unsigned)).toString('hex');
 
 const rate = (numerator, denominator = 1n) => ({ numerator, denominator });
 const view = (eur, ccd, pending = []) => ({
@@ -50,6 +53,37 @@ test('fee estimate rejects incomplete rate evidence and protocol changes through
   assert.equal(estimate(good(update('microCcdPerEuro', rate(1n, 0n), expiry))), null);
   assert.equal(estimate(good({ effect: { oneofKind: 'euroPerEnergy' } })), null);
   assert.equal(estimate(view(undefined, rate(1n))), null);
+});
+
+test('fee preflight streams pending updates for both block hashes with the installed SDK', async () => {
+  const queried = [];
+  const verifyKey = 'ab'.repeat(32);
+  const scope = { lastFinalizedBlock: blockHash, bestBlock: bestHash, lastFinalizedBlockHeight: 100n, protocolVersion: 10n };
+  const node = {
+    client: {
+      getBlockPendingUpdates({ blockHashInput }) {
+        assert.equal(blockHashInput.oneofKind, 'given');
+        queried.push(Buffer.from(blockHashInput.given.value).toString('hex'));
+        return { responses: (async function* () {
+          yield update('microCcdPerEuro', rate(1200n), BigInt(terms.expiry));
+        })() };
+      },
+    },
+    getBlockInfo: async () => ({ blockSlotTime: new Date(), protocolVersion: 10n, finalized: true }),
+    getBlockChainParameters: async () => view(rate(1n, 100n), rate(1000n)).params,
+    getAccountInfo: async accountAddress => ({
+      accountAddress, accountThreshold: 1, accountNonce: SequenceNumber.create(1n),
+      accountAvailableBalance: CcdAmount.fromMicroCcd(1_000_000n),
+      accountCredentials: { 0: { value: { contents: { credentialPublicKeys: {
+        threshold: 1, keys: { 0: { verifyKey } },
+      } } } } },
+    }),
+    getNextAccountNonce: async () => ({ allFinal: true, nonce: SequenceNumber.create(1n) }),
+  };
+  assert.deepEqual(await estimate(node, scope, { ...terms, fee_limit: 7_500_000 }), {
+    nonce: '1', body: bodyHash, observed_fee_upper: 7620, sponsor_key: verifyKey, height: '100',
+  });
+  assert.deepEqual(queried, ['01'.repeat(32), '02'.repeat(32)]);
 });
 
 test('checkout accepts a wallet signature only for the matching account and challenge', async () => {
@@ -96,6 +130,58 @@ test('finalized raw items must match the authorized header and payload', () => {
   assert.equal(matchesBody(item(transfer, {energyAmount: wrap(1n)}), tx), false);
   assert.equal(matchesBody(item(transfer, {sponsor: header.sender}), tx), false);
   assert.equal(matchesBody(item({...transfer, transfer: {...transfer.transfer, amount: wrap(1n)}}), tx), false);
+});
+
+test('receipt recovery streams the exact finalized block, even without a wallet hash', async () => {
+  const hash = '03'.repeat(32);
+  const item = {
+    hash: wrap(Buffer.from(hash, 'hex')),
+    blockItem: {
+      oneofKind: 'accountTransactionV1',
+      accountTransactionV1: {
+        header: {
+          sender: address(terms.buyer), sponsor: address(terms.sponsor), sequenceNumber: wrap(1n),
+          energyAmount: wrap(unsigned.header.energyAmount.value), expiry: wrap(BigInt(terms.expiry)),
+        },
+        payload: { payload: { oneofKind: 'rawPayload', rawPayload: Payload.serialize(unsigned.payload) } },
+      },
+    },
+  };
+  const node = {
+    client: {
+      getBlockItems({ blockHashInput }) {
+        assert.equal(blockHashInput.oneofKind, 'given');
+        assert.deepEqual(blockHashInput.given.value, BlockHash.toBuffer(blockHash));
+        return { responses: (async function* () { yield item; })() };
+      },
+    },
+    getAccountInfo: async () => ({ accountNonce: SequenceNumber.create(2n) }),
+    getBlocksAtHeight: async height => {
+      assert.equal(height, 101n);
+      return [blockHash];
+    },
+    getBlockInfo: async () => ({ blockHash, finalized: true }),
+    getBlockItemStatus: async () => ({
+      status: 'finalized',
+      outcome: {
+        blockHash,
+        summary: {
+          transactionType: 'transfer', sender: AccountAddress.fromBase58(terms.buyer),
+          transfer: { to: AccountAddress.fromBase58(terms.payee), amount: CcdAmount.fromMicroCcd(100000n) },
+          sponsor: { sponsor: AccountAddress.fromBase58(terms.sponsor), cost: CcdAmount.fromMicroCcd(7000000n) },
+        },
+      },
+    }),
+  };
+  const scope = { lastFinalizedBlock: blockHash, lastFinalizedBlockHeight: 101n };
+  const payment = { ...terms, body: bodyHash, height: '100' };
+  const receipt = {
+    tx_hash: hash, finalized_block: BlockHash.toHexString(blockHash), outcome: 'success',
+    payer: terms.buyer, recipient: terms.payee, amount_microccd: 100000,
+    sponsor: terms.sponsor, fee_microccd: 7000000,
+  };
+  assert.deepEqual(await recover(node, scope, { ...payment, hint: hash }), receipt);
+  assert.deepEqual(await recover(node, scope, payment), receipt);
 });
 
 test('browser decodes sponsor-only payload and the pinned signer rejects a mismatched key', async () => {
