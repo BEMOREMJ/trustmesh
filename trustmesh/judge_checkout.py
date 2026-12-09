@@ -1,4 +1,4 @@
-"""Invited Concordium Testnet checkout on the existing hosted provider."""
+"""Public Concordium Testnet checkout on the existing hosted provider."""
 
 import json
 import os
@@ -6,8 +6,9 @@ import re
 import subprocess
 from collections.abc import Callable
 from hashlib import sha256
+from hmac import digest as hmac_digest
 from pathlib import Path
-from secrets import compare_digest
+from secrets import compare_digest, token_hex
 from time import time
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -31,7 +32,9 @@ AUTHORIZATION_LIMIT = 100
 SCRIPT = Path(__file__).resolve().parents[1] / "contracts/payment/judge-checkout.mjs"
 SPONSOR_POLICY = SponsorPolicy(revision="judge-testnet-v1", sponsor=SPONSOR, max_fee_microccd=FEE_CAP)
 ADDRESS = re.compile(r"[1-9A-HJ-NP-Za-km-z]{50}")
-TOKEN = re.compile(r"[A-Za-z0-9_-]{32,128}")
+TOKEN = re.compile(r"([1-9A-HJ-NP-Za-km-z]{50})\.([0-9]{1,12})\.([a-f0-9]{32})\.([a-f0-9]{64})")
+CHALLENGE_TTL = 300
+SESSION_TTL = 3600
 MAX_QUOTE_CAP = 2**53 - 1
 
 
@@ -41,6 +44,16 @@ class Conditions(Record):
     service: Literal[SERVICE]
     cap_microccd: Annotated[int, Field(gt=0, le=MAX_QUOTE_CAP)]
     disclosure_allowed: Literal[True]
+
+
+class WalletConnection(Record):
+    account: Annotated[str, Field(pattern=ADDRESS.pattern + "$", min_length=50, max_length=50)]
+    genesis: Literal[GENESIS]
+
+
+class WalletProof(Record):
+    challenge: Annotated[str, Field(max_length=170)]
+    signature: dict[Literal["0"], dict[Literal["0"], Annotated[str, Field(pattern=r"^[a-fA-F0-9]{128}$")]]]
 
 
 class Approved(Record):
@@ -77,29 +90,24 @@ def run_node(action: str, terms: dict):
 
 
 def configured_checkout(store):
-    raw = os.getenv("TRUSTMESH_JUDGE_INVITES")
     seed = os.getenv("TRUSTMESH_JUDGE_SPONSOR_SIGN_KEY")
-    if not raw and not seed:
+    if not seed:
         return None
-    if not raw or not seed or not isinstance(store, PostgresProviderStore):
-        raise ValueError("Judge checkout requires its invitation list, sponsor key, and persistent PostgreSQL.")
-    try:
-        if not re.fullmatch(r"[a-f0-9]{64}", seed):
-            raise ValueError
-        invites = json.loads(raw)
-        if not isinstance(invites, dict) or not invites or not all(
-            ADDRESS.fullmatch(account) and isinstance(token_hash, str) and re.fullmatch(r"[a-f0-9]{64}", token_hash)
-            and account not in (SPONSOR, RECIPIENT)
-            for account, token_hash in invites.items()
-        ) or len(set(invites.values())) != len(invites):
-            raise ValueError
-    except (ValueError, TypeError):
-        raise ValueError("Invalid judge invitation or sponsor configuration.") from None
+    if not re.fullmatch(r"[a-f0-9]{64}", seed) or not isinstance(store, PostgresProviderStore):
+        raise ValueError("Testnet checkout requires a valid sponsor key and persistent PostgreSQL.")
     discovery = DirectPinnedDiscovery(
         IdentityPin(token_id=1980, provider_origin=ORIGIN, owner=RECIPIENT, recipient=RECIPIENT),
         read_finalized_agent,
     )
-    return judge_router(store, invites, seed, lambda: discovery.verify(BADGE))
+    return judge_router(store, seed, lambda: discovery.verify(BADGE))
+
+
+def wallet_message(challenge: str) -> str:
+    return (
+        "TrustMesh Testnet checkout\n"
+        "Verify ownership of your Concordium wallet. This message does not authorize a payment.\n"
+        f"Challenge: {challenge}"
+    )
 
 
 def terms_for(payment: PaymentRequest) -> dict:
@@ -147,7 +155,7 @@ def snapshot(row):
 
 
 def judge_router(
-    store, invites: dict[str, str], seed: str, provider_reader: Callable[[], Provider],
+    store, seed: str, provider_reader: Callable[[], Provider],
     node: Callable = run_node,
 ) -> APIRouter:
     with store.transaction() as db:
@@ -160,15 +168,31 @@ def judge_router(
         db.execute("""CREATE TABLE IF NOT EXISTS judge_authorizations (
             purchase_id TEXT PRIMARY KEY, buyer TEXT NOT NULL, body TEXT NOT NULL UNIQUE
         )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS judge_wallet_proofs (
+            nonce TEXT PRIMARY KEY, expires_at BIGINT NOT NULL
+        )""")
     router = APIRouter(prefix="/judge-api")
+    auth_key = hmac_digest(seed.encode(), b"TrustMesh Testnet checkout wallet authentication v1", "sha256")
+
+    def token_mac(purpose: str, payload: str) -> str:
+        return hmac_digest(auth_key, f"{purpose}:{payload}".encode(), "sha256").hex()
+
+    def issue_token(purpose: str, buyer: str, expires_at: int) -> str:
+        payload = f"{buyer}.{expires_at}.{token_hex(16)}"
+        return f"{payload}.{token_mac(purpose, payload)}"
+
+    def read_token(purpose: str, token: str) -> tuple[str, int, str]:
+        match = TOKEN.fullmatch(token)
+        if match:
+            buyer, expiry, nonce, mac = match.groups()
+            if int(expiry) > clock() and compare_digest(mac, token_mac(purpose, token.rsplit(".", 1)[0])):
+                return buyer, int(expiry), nonce
+        raise HTTPException(401, "Connect and verify your Concordium Testnet wallet.")
 
     def session(request: Request) -> str:
         scheme, _, token = request.headers.get("Authorization", "").partition(" ")
-        token_hash = sha256(token.encode()).hexdigest() if scheme == "Bearer" and TOKEN.fullmatch(token) else ""
-        for account, expected in invites.items():
-            if compare_digest(token_hash, expected):
-                return account
-        raise HTTPException(401, "Enter a valid judge invitation.")
+        buyer, _, _ = read_token("session", token if scheme.lower() == "bearer" else "")
+        return buyer
 
     def verified_provider():
         try:
@@ -179,15 +203,46 @@ def judge_router(
     def response(data):
         return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
+    @router.post("/wallet/challenge")
+    def challenge(connection: WalletConnection):
+        if connection.account in (SPONSOR, RECIPIENT):
+            raise HTTPException(403, "Connect a buyer wallet on Concordium Testnet.")
+        token = issue_token("challenge", connection.account, clock() + CHALLENGE_TTL)
+        return response({"challenge": token, "message": wallet_message(token)})
+
+    @router.post("/wallet/session")
+    def verify_wallet(proof: WalletProof):
+        buyer, expiry, nonce = read_token("challenge", proof.challenge)
+        if not proof.signature.get("0", {}).get("0"):
+            raise HTTPException(401, "The wallet did not provide a valid signature.")
+        with store.transaction() as db:
+            if db.execute("SELECT nonce FROM judge_wallet_proofs WHERE nonce = ?", (nonce,)).fetchone():
+                raise HTTPException(401, "This wallet challenge was already used. Reconnect your wallet.")
+        if node("verify_wallet", {
+            "buyer": buyer, "message": wallet_message(proof.challenge), "signature": proof.signature,
+        }) is not True:
+            raise HTTPException(401, "The wallet signature did not match a supported Testnet account.")
+        with store.transaction() as db:
+            if expiry <= clock():
+                raise HTTPException(401, "The wallet challenge expired. Reconnect your wallet.")
+            db.execute("DELETE FROM judge_wallet_proofs WHERE expires_at <= ?", (clock(),))
+            inserted = db.execute(
+                "INSERT INTO judge_wallet_proofs VALUES (?, ?) ON CONFLICT DO NOTHING RETURNING nonce",
+                (nonce, expiry),
+            ).fetchone()
+            if not inserted:
+                raise HTTPException(401, "This wallet challenge was already used. Reconnect your wallet.")
+        return response({"token": issue_token("session", buyer, clock() + SESSION_TTL)})
+
     @router.get("/checkout")
     def review(buyer: str = Depends(session)):
         with store.transaction() as db:
-            return response({"invited_wallet": buyer, **snapshot(load(db, buyer))})
+            return response(snapshot(load(db, buyer)))
 
     @router.post("/quote")
     def quote(conditions: Conditions, buyer: str = Depends(session)):
         if buyer != conditions.account:
-            raise HTTPException(403, "Connect the Testnet wallet bound to this invitation.")
+            raise HTTPException(403, "Connect and verify the buyer wallet for this checkout.")
         if conditions.cap_microccd < PRICE:
             raise HTTPException(409, "The 0.10 test CCD quote exceeds your spending cap.")
         with store.transaction() as db:

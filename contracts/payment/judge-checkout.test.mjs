@@ -1,9 +1,9 @@
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AccountAddress } from '@concordium/web-sdk';
+import { AccountAddress, buildBasicAccountSigner, signMessage } from '@concordium/web-sdk';
 import { AccountTransactionV1, Payload, Transaction } from '@concordium/web-sdk/transactions';
-import { matchesBody, sign, unsignedTransfer } from './judge-checkout.mjs';
+import { matchesBody, sign, unsignedTransfer, verifyWallet } from './judge-checkout.mjs';
 
 const terms = {
   buyer: '3HA8HjQA6txkABZK5m7CegcafdsuhKm2E5WbPQeBhDiyAhinuN',
@@ -15,6 +15,30 @@ const tx = unsignedTransfer(terms);
 const unsigned = Transaction.preFinalized(tx);
 const address = value => ({ value: AccountAddress.toBuffer(AccountAddress.fromBase58(value)) });
 const wrap = value => ({ value });
+
+test('checkout accepts a wallet signature only for the matching account and challenge', async () => {
+  const seed = '02'.repeat(32);
+  const key = createPrivateKey({
+    key: Buffer.from('302e020100300506032b657004220420' + seed, 'hex'),
+    format: 'der', type: 'pkcs8',
+  });
+  const verifyKey = Buffer.from(createPublicKey(key).export({format: 'jwk'}).x, 'base64url').toString('hex');
+  const accountAddress = AccountAddress.fromBase58(terms.buyer);
+  const node = {
+    getAccountInfo: async () => ({
+      accountAddress, accountThreshold: 1,
+      accountCredentials: { 0: { value: { contents: { credentialPublicKeys: {
+        threshold: 1, keys: { 0: { verifyKey } },
+      } } } } },
+    }),
+  };
+  const message = 'TrustMesh Testnet checkout\nChallenge: 123';
+  const signature = JSON.parse(JSON.stringify(await signMessage(accountAddress, message, buildBasicAccountSigner(seed))));
+  const proof = { buyer: terms.buyer, message, signature };
+  assert.equal(await verifyWallet(node, null, proof), true);
+  assert.equal(await verifyWallet(node, null, { ...proof, message: message + '4' }), false);
+  assert.equal(await verifyWallet(node, null, { ...proof, buyer: terms.payee }), false);
+});
 
 test('finalized raw items must match the authorized header and payload', () => {
   const header = {
