@@ -1,0 +1,42 @@
+{
+  "purchase_id": "b5fb3707-a07e-490a-8fa0-0b3f80c36a9d",
+  "finalized_at": "8 December 2026, 14:46:08 EAT",
+  "explorer": "https://ccdexplorer.io/testnet/transaction/73a6a9566aeb52e3b4c800a990c35fed84a56dc7fe24b2c0be9f79a8de60ddd3",
+  "cap_microccd": 150000,
+  "quote_sha256": "ec8c36e80edb42aa110f7fa2fd0a778834ff0029a443c017d2906caa297d6dd8",
+  "provider": {
+    "badge": "JyP9XSCTqT8VCwmer1u3C",
+    "registry_index": 12802,
+    "registry_subindex": 0,
+    "card_sha256": "c5169aef8060bbe50eaf36fdbcabae2f99057dcf8e124102e7037e1494c1626d"
+  },
+  "result": {
+    "report": {
+      "schema_version": "1",
+      "report_id": "cd26109e-89b6-59e6-a41b-8a50f08f7d0d",
+      "purchase_id": "b5fb3707-a07e-490a-8fa0-0b3f80c36a9d",
+      "inputs": {
+        "area": "Westlands",
+        "category": "cafe"
+      },
+      "evidence_basis": "synthetic_fixture",
+      "source": "trustmesh-provider/westlands-cafe-v1",
+      "indicators": [
+        "Synthetic office lunch demand: high",
+        "Synthetic occupancy cost: high"
+      ],
+      "assessment": "Pilot weekday lunch service before committing to a lease.",
+      "limitation": "Demonstration inputs only. No observation of Westlands demand or rents."
+    },
+    "report_sha256": "d7be6ee1889b73f58001689f1232b0c389cb721043fdc9e657f3a610b81944e8",
+    "receipt": {
+      "attempt_id": "6c893171-8a2b-4b72-8d82-5c1e16e4a5a8",
+      "quote_sha256": "ec8c36e80edb42aa110f7fa2fd0a778834ff0029a443c017d2906caa297d6dd8",
+      "tx_hash": "73a6a9566aeb52e3b4c800a990c35fed84a56dc7fe24b2c0be9f79a8de60ddd3",
+      "finalized_block": "6ff5514aa40b8a7dfbbe3ee7f8636a4d895b23d20c762a187f79244f2b1d145d",
+      "amount_microccd": 100000,
+      "recipient": "3J3EkuncTnNJeFZzcyCvuPZhS2QH1dCvDpA3b3P5Su381Eay9Y",
+      "fee_microccd": 6688413
+    }
+  }
+}

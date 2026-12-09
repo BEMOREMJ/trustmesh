@@ -1,7 +1,12 @@
 .venv/
 __pycache__/
 .pytest_cache/
+node_modules/
 *.sqlite3*
 .env
 .env.*
 !.env.example
+.stage03-runtime/
+.stage04-runtime/
+.preview/
+.netlify-dist/

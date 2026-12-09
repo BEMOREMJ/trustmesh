@@ -1,6 +1,9 @@
 from contextlib import contextmanager
 from pathlib import Path
 import sqlite3
+from uuid import UUID
+
+from .contracts import PaymentRequest
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS purchases (
@@ -23,6 +26,11 @@ CREATE TABLE IF NOT EXISTS attempts (
     purchase_id TEXT PRIMARY KEY REFERENCES reservations(purchase_id),
     id TEXT NOT NULL UNIQUE,
     request TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS submissions (
+    attempt_id TEXT PRIMARY KEY REFERENCES attempts(id),
+    candidate TEXT UNIQUE,
+    canonical TEXT UNIQUE
 );
 CREATE TABLE IF NOT EXISTS receipts (
     purchase_id TEXT PRIMARY KEY REFERENCES attempts(purchase_id),
@@ -84,4 +92,21 @@ class Store:
             LEFT JOIN fulfillments f ON p.id = f.purchase_id WHERE p.id = ?
             """,
             (purchase_id,),
+        ).fetchone()
+
+
+    @staticmethod
+    def require_pending_attempt(db: sqlite3.Connection, request: PaymentRequest) -> None:
+        row = Store.result(db, str(request.quote.intent.purchase_id))
+        if (
+            row is None or row["state"] != "payment_pending" or row["request"] is None
+            or PaymentRequest.model_validate_json(row["request"]) != request
+        ):
+            raise LookupError("no matching pending payment attempt")
+
+    @staticmethod
+    def submission(db: sqlite3.Connection, attempt_id: UUID):
+        return db.execute(
+            "SELECT candidate, canonical FROM submissions WHERE attempt_id = ?",
+            (str(attempt_id),),
         ).fetchone()

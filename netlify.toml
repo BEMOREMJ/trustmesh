@@ -1,0 +1,24 @@
+[build]
+command = "npm ci --omit=dev --prefix contracts/payment && node contracts/payment/build-judge-site.mjs"
+publish = ".netlify-dist"
+
+[build.environment]
+NODE_VERSION = "24"
+
+[[redirects]]
+from = "/judge-api/*"
+to = "https://trustmesh-provider-testnet.onrender.com/judge-api/:splat"
+status = 200
+force = true
+
+[[headers]]
+for = "/*"
+[headers.values]
+X-Content-Type-Options = "nosniff"
+Referrer-Policy = "no-referrer"
+X-Frame-Options = "DENY"
+
+[[headers]]
+for = "/judge-api/*"
+[headers.values]
+Cache-Control = "no-store"

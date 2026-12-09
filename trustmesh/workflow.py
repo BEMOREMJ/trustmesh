@@ -4,7 +4,7 @@ from typing import Callable
 from uuid import uuid4
 
 from .contracts import (
-    Approval, DiscoveryPort, FulfillmentPort, Intent, PaymentPort, PaymentRequest,
+    Approval, DiscoveryPort, FulfillmentPort, IdentityRejected, Intent, PaymentNotSubmitted, PaymentPort, PaymentRequest,
     Policy, Provider, Quote, QuotePort, Receipt, Report, SponsorPolicy,
 )
 from .policy import denial_reason, digest, same_provider, verify_provider
@@ -13,6 +13,20 @@ from .store import Store
 
 class DeliveryUnavailable(Exception):
     pass
+
+
+class QuoteUnavailable(Exception):
+    pass
+
+
+def verified_quote(
+    discovery: DiscoveryPort, quotes: QuotePort, intent: Intent, clock: Callable[[], int],
+) -> tuple[Provider, Quote]:
+    badge = discovery.discover()
+    provider = discovery.verify(badge)
+    if not verify_provider(provider, badge):
+        raise IdentityRejected("provider did not pass policy verification")
+    return provider, quotes.request_quote(provider, intent, clock())
 
 
 @dataclass(frozen=True)
@@ -28,6 +42,7 @@ class Workflow:
     def __init__(
         self, store: Store, discovery: DiscoveryPort, quotes: QuotePort,
         payment: PaymentPort, fulfillment: FulfillmentPort, clock: Callable[[], int],
+        *, single_attempt: bool = False,
     ):
         self.store = store
         self.discovery = discovery
@@ -35,6 +50,7 @@ class Workflow:
         self.payment = payment
         self.fulfillment = fulfillment
         self.clock = clock
+        self.single_attempt = single_attempt
 
     def purchase(
         self, intent: Intent, policy: Policy, expected_payer: str,
@@ -50,15 +66,24 @@ class Workflow:
         provider = quote = request = None
         reason = "scope_denied"
         if policy.service == intent.service and policy.allowed_inputs == intent.inputs:
-            badge = self.discovery.discover()
-            provider = self.discovery.verify(badge)
-            reason = "invalid_provider"
-            if verify_provider(provider, badge):
-                quote = self.quotes.request_quote(provider, intent, self.clock())
+            try:
+                provider, quote = verified_quote(self.discovery, self.quotes, intent, self.clock)
+            except IdentityRejected:
+                reason = "invalid_provider"
+            except QuoteUnavailable:
+                reason = "quote_unavailable"
+            if quote is not None:
+                badge = provider.badge
                 reason = denial_reason(intent, provider, policy, quote, sponsor, approval, self.clock())
                 if reason is None:
-                    current = self.discovery.verify(badge)
-                    provider_unchanged = verify_provider(current, badge) and same_provider(provider, current)
+                    try:
+                        current = self.discovery.verify(badge)
+                    except IdentityRejected:
+                        current = None
+                    provider_unchanged = (
+                        current is not None and verify_provider(current, badge)
+                        and same_provider(provider, current)
+                    )
                     if provider_unchanged:
                         provider = current
                         reason = denial_reason(
@@ -84,6 +109,9 @@ class Workflow:
             if request and self.clock() >= request.expires_at:
                 request = None
                 reason = "quote_expiry_invalid"
+            if request and self.single_attempt and db.execute("SELECT 1 FROM attempts LIMIT 1").fetchone():
+                request = None
+                reason = "existing_attempt_requires_reconciliation"
             state = "payment_pending" if request else "rejected"
             db.execute(
                 "INSERT INTO purchases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -108,6 +136,14 @@ class Workflow:
         if request:
             try:
                 receipt = self.payment.submit(request)
+            except PaymentNotSubmitted:
+                with self.store.transaction() as db:
+                    db.execute(
+                        "UPDATE purchases SET state = 'rejected', reason = ? WHERE id = ?",
+                        ("payment_preflight_rejected", purchase_id),
+                    )
+                    self.store.event(db, purchase_id, "payment", "payment_preflight_rejected")
+                    return self._result(self.store.result(db, purchase_id))
             except TimeoutError:
                 return self._record_pending(purchase_id, "submission_unknown")
             if not self._accept_receipt(request, receipt):

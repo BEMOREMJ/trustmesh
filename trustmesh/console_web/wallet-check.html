@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wallet compatibility | TrustMesh</title>
+  <link rel="stylesheet" href="/assets/workspace.css">
+  <script type="module" src="/assets/wallet-check.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="frame nav">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>TrustMesh
+      </a>
+      <nav aria-label="TrustMesh">
+        <a href="/">Services</a>
+        <a href="/activity">Purchase activity</a>
+        <a href="/recorded">Recorded Testnet purchase</a>
+      </nav>
+    </div>
+  </header>
+  <main class="frame">
+    <section class="heading">
+      <span class="mode">No-funds wallet check</span>
+      <h1>Check your Testnet wallet</h1>
+      <p>Connect to see which network and account TrustMesh can read. This page only requests a connection.</p>
+    </section>
+    <section class="card" aria-labelledby="wallet-title">
+      <h2 id="wallet-title">Concordium Wallet for Web</h2>
+      <p id="wallet-status" class="explain" role="status">Looking for the wallet extension…</p>
+      <dl class="details">
+        <div><dt>Network</dt><dd id="network">Waiting for connection</dd></div>
+        <div><dt>Account</dt><dd id="account">Waiting for connection</dd></div>
+        <div><dt>Sponsored send method</dt><dd id="sponsored">Waiting for extension</dd></div>
+        <div><dt>Native transaction sign-only method</dt><dd id="sign-only">Waiting for extension</dd></div>
+      </dl>
+      <p><button id="connect" type="button" class="button primary" disabled>Choose buyer account</button></p>
+      <p class="field-hint">Transaction signing and broadcast are disabled on this page.</p>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
+  <title>Services | TrustMesh</title>
+  <link rel="stylesheet" href="/assets/workspace.css">
+  <link rel="stylesheet" href="/assets/storefront.css">
+  <script type="module" src="/assets/storefront.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="frame nav">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>TrustMesh
+      </a>
+      <nav aria-label="TrustMesh">
+        <a href="/" aria-current="page">Services</a>
+        <a href="/activity">Purchase activity</a>
+        <a href="/recorded">Recorded Testnet purchase</a>
+      </nav>
+      <span class="private"><span aria-hidden="true"></span>Private preview</span>
+    </div>
+  </header>
+  <main class="frame">
+    <section class="heading">
+      <span class="mode">No-funds rehearsal</span>
+      <h1>Buy research for your business</h1>
+      <p>Choose a service and set your spending limit. TrustMesh checks the provider and quote, then brings the report back to you.</p>
+    </section>
+    <p id="error" class="alert" role="alert" hidden></p>
+    <section id="catalog" class="catalog" aria-label="Available services"></section>
+    <section id="checkout" class="card checkout" aria-labelledby="service-title" hidden>
+      <div class="card-head">
+        <h2 id="service-title" tabindex="-1"></h2>
+        <a href="/">Back to services</a>
+      </div>
+      <form id="conditions">
+        <h3>Set your conditions</h3>
+        <p class="explain">TrustMesh checks the provider and uses only the task data shown below.</p>
+        <dl id="disclosure" class="task"></dl>
+        <label for="cap">Maximum service price</label>
+        <div class="input-wrap">
+          <input id="cap" type="text" inputmode="decimal" required maxlength="16" value="0.15">
+          <span>test CCD</span>
+        </div>
+        <label class="consent"><input type="checkbox" required> Allow TrustMesh to share these task details</label>
+        <button class="button primary" type="submit">Start rehearsal purchase</button>
+      </form>
+      <div id="outcome" aria-live="polite"></div>
+    </section>
+  </main>
+</body>
+</html>

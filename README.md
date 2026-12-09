@@ -36,3 +36,150 @@ On Linux or macOS use `python3.12 -m venv .venv` and substitute `.venv/bin/pytho
 | Verification | `tests/test_foundation.py` |
 
 The rehearsal sends no network requests and uses synthetic identities, receipts and report data. Keep the example environment values blank for the rehearsal. A production-facing purchase route requires authenticated owner policy configuration and the live adapters described in the Stage 01 handoff.
+
+## Stage 03 payment checks
+
+From `contracts/payment`, run `npm ci` to install the original Stage 00 lockfile and `npm run dry` to exercise two unsigned 402 challenges on loopback. The challenge uses the expected Stage 02 recipient and a public fixture sponsor address. The provider fixture has no signing path.
+
+Run `node preflight.mjs BUYER_PUBLIC_ADDRESS SPONSOR_PUBLIC_ADDRESS` to read the three finalized Testnet account balances and estimate the sponsor fee for the unsigned native CCD transfer. The estimate uses the pinned SDK transaction shape and the same finalized block's fee parameters. This check needs public addresses only. The preflight estimate still needs a live signing-boundary fee check against the owner-approved maximum.
+
+`trustmesh/settlement.py` claims a durable attempt before calling a signing adapter and persists the full block-item hash candidate before its broadcast callback. Once the callback returns, the node's hash takes priority. The independent reader in `contracts/payment/finalized.mjs` can query a public transaction hash without signing. The workflow still verifies the finalized transfer fields and rejects cross-purchase use of a receipt.
+
+The bounded Stage 03 signing fixture and authenticated report route run on loopback. Run the owner launcher in Git Bash with bash contracts/payment/run-stage03.sh from the repository root. If the result is unclear, use node contracts/payment/stage03.mjs reconcile to read the saved attempt and recover any finalized report without signing. The live Render payment route remains outstanding. Keep the facilitator private and run `npm audit --omit=dev` against the locked tree from an npm-connected session. The Stage 00 lockfile includes the `uuid` advisory GHSA-w5hq-g745-h8pq.
+
+## Stage 04 unpaid review
+
+The provider adds a typed quote request to the existing authenticated A2A 1.0
+`SendMessage` endpoint. It issues one immutable quote per purchase ID and stores
+it in SQLite. The authenticated report URL emits x402 v2 payment requirements
+for native CCD. The default review leaves settlement disabled. A request
+carrying a `PAYMENT-SIGNATURE` then receives HTTP 503.
+
+Enable the routes only with the existing Stage 02 card bytes, card digest and
+provider bearer configured. Set `TRUSTMESH_PROVIDER_DB` to an absolute SQLite
+file path on a **confirmed persistent disk mount** and keep the existing ASGI
+entry point `trustmesh.provider:app`. The public Agent Card is the original
+identity release and advertises skill discovery. Its x402 capability flag
+remains as anchored. Changing its bytes requires a separately verified
+release and owner approval.
+
+From the repository root on the connected owner machine:
+
+```bash
+python -m pytest -q
+node --test contracts/payment/stage03.test.mjs
+python -m trustmesh.stage04 --verify-revoked
+python -m trustmesh.stage04
+```
+
+The first command tests the Python workflow and the local HTTP adapter.
+The second runs Stage 03's fee-guard fixtures. The third reads finalized
+Testnet token 44 and checks it has revoked status. The fourth prompts for the
+existing provider bearer privately and uses the registry service's existing
+REST mirror of the MCP lookup, the finalized node and card verifier, the
+hosted A2A endpoint and the same-origin unpaid report URL. It prints the
+correlation IDs, quote digest, refreshed identity block and challenge terms.
+It requires explicit approval for a future purchase and has no signer.
+Install the registry node reader's pinned dependencies using the Stage 02
+instructions, or point `--registry-reader` at the verified existing reader.
+
+### Owner-local settlement candidate
+
+The optional candidate keeps both keys and the official x402 Exact facilitator
+in the owner-operated process. The hosted provider receives the partially
+signed x402 payload, records its SHA-256 against the quote and returns 202 while
+settlement is pending. The owner process calls the official verifier and
+settler in-process and journals the candidate hash before submission. It
+sends the corresponding finalized receipt through a separate authenticated
+confirmation endpoint. The provider independently reads the Testnet node,
+persists the receipt and report, and returns the report with
+`PAYMENT-RESPONSE`. The authenticated confirmation and 202 are TrustMesh
+extensions to the one-request x402 flow. No facilitator port is opened.
+
+For the paid provider, use authenticated `GET /ready` with the existing buyer
+bearer to check PostgreSQL and the Concordium Testnet node. It returns HTTP 503
+when settlement is unavailable. Keep `GET /health` as the process liveness
+endpoint.
+
+The hosted paid path uses PostgreSQL. Set
+`TRUSTMESH_PROVIDER_DATABASE_URL` to the dedicated Render Postgres internal
+connection URL. With the confirmation token unset, repeat the unpaid preflight
+to check the database-backed deployment. PostgreSQL takes precedence over
+`TRUSTMESH_PROVIDER_DB`. Start with a fresh purchase so the earlier temporary
+SQLite quote does not need migration.
+
+After paid deployment approval, the Render build needs
+`pip install -r requirements.txt && npm ci --omit=dev --prefix contracts/payment`.
+Review the dependency audit from a connected environment before enabling
+the confirmation endpoint. Set a distinct high-entropy
+`TRUSTMESH_CONFIRMATION_TOKEN` on Render and give the same token to the
+owner's local checkout through its private prompt. The paid app requires
+PostgreSQL and checks the node's Testnet genesis and latest finalized block
+before serving. Never store either signing key on Render.
+
+Once hosted preflight succeeds, run `node contracts/payment/preflight.mjs BUYER SPONSOR`
+with the two public addresses to estimate the fee and check account balances.
+Agree a fresh cap and get approval for one new transfer before running
+`python -m trustmesh.stage04_checkout pay --state .stage04-runtime --max-fee-microccd APPROVED_INTEGER`.
+If the Concordium REST discovery service rejects the pinned badge lookup, the
+checkout accepts `--direct` and still verifies finalized identity and the
+anchored Agent Card. Use `--registry-reader` with the path to the working
+Stage 02 reader if its Node dependencies live in a separate checkout.
+The owner enters the local keys and explicitly approves the displayed quote.
+The checkout prints the purchase ID before the signing step.
+
+To recover an uncertain or completed attempt, use
+`python -m trustmesh.stage04_checkout reconcile --state .stage04-runtime --purchase-id PURCHASE_UUID`.
+This authenticates, re-reads the saved candidate or canonical hash and fetches
+the same report. It has no signing step. An existing local attempt blocks
+another signing operation in the same state directory. A separate purchase
+requires new approval. Keep the SQLite file and journal together.
+
+## Private browser rehearsal
+
+Run `python -m uvicorn trustmesh.console:app --host 127.0.0.1 --port 8765` using the pinned Python environment and open http://127.0.0.1:8765 on the same computer. The preview uses fixture provider, payment and fulfillment adapters. It needs no credentials. Keep the server bound to loopback for single-owner review.
+
+Quotes, approvals, simulated receipts and reports persist in the ignored `.preview/rehearsals.sqlite3` database. Set `TRUSTMESH_PREVIEW_DB` to choose a separate preview database. A saved purchase URL reloads the original result from that database.
+
+The storefront offers one Testnet pilot candidate and two additional synthetic services. All storefront checkout uses the no-funds rehearsal, including the Testnet candidate. Purchase activity and recorded Testnet evidence have separate views.
+
+The recorded Testnet view serves selected fields from the accepted Stage 04 buyer record, including the original synthetic report. Its SHA-256 matches the funded report digest. The view serves historical data and never contacts the Testnet signer or hosted provider.
+
+## Judge browser checkout
+
+This Testnet pilot sells the synthetic Westlands café report for 0.10 test CCD.
+The buyer sets a spending cap, consents to the two request fields, and signs in
+Concordium Wallet for Web. Render checks the anchored provider and Testnet
+accounts, estimates the fee, and produces the sponsor signature only at or below
+7.50 test CCD. The finalized fee can differ. PostgreSQL counts up to 100
+issued sponsorship authorizations and binds each completed purchase to its
+invited wallet. An expired wallet authorization can be replaced once a
+finalized block establishes that the original transfer cannot settle. Each
+replacement counts separately. Reopening with the same invitation retrieves the
+existing report and receipt. The browser checkout uses the wallet's native
+sponsored-transfer API.
+
+Deploy the existing Render provider from the merged branch using its current
+card generation, database, build and start settings. To enable judge checkout,
+save these two Render environment variables together:
+
+- TRUSTMESH_JUDGE_SPONSOR_SIGN_KEY is the 64-character lowercase hexadecimal
+  signing key for the pinned Testnet sponsor account, credential 0, key 0.
+  Keep this credential in Render's service environment. The buyer signs only
+  in their wallet.
+- TRUSTMESH_JUDGE_INVITES is a JSON object whose keys are canonical public
+  buyer Testnet addresses and whose values are SHA-256 hashes of separate
+  high-entropy invitation codes. Use a cryptographic random generator for
+  each code, such as Python's secrets.token_urlsafe(32). Give each judge the
+  original code privately and save only its hash on Render.
+
+Import the GitHub repository into Netlify on the main branch. netlify.toml
+defines the static build and the same-origin proxy to the existing Render
+service. Netlify needs no sponsor or invitation secrets. To build the static
+site locally after npm ci --omit=dev --prefix contracts/payment, run
+node contracts/payment/build-judge-site.mjs.
+
+Run python -m pytest -q and node --test contracts/payment/*.test.mjs for the
+policy, signing serialization, reconciliation, and fixture regressions.
+For a live acceptance run, compare the transaction and report digests before
+and after reopening checkout in a fresh tab with the original invitation.
