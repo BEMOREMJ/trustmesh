@@ -115,7 +115,7 @@ the confirmation endpoint. Set a distinct high-entropy
 `TRUSTMESH_CONFIRMATION_TOKEN` on Render and give the same token to the
 owner's local checkout through its private prompt. The paid app requires
 PostgreSQL and checks the node's Testnet genesis and latest finalized block
-before serving. Never store either signing key on Render.
+before serving. Keep both signer keys for this owner-local x402 flow in the local process.
 
 Once hosted preflight succeeds, run `node contracts/payment/preflight.mjs BUYER SPONSOR`
 with the two public addresses to estimate the fee and check account balances.
@@ -147,12 +147,18 @@ The recorded Testnet view serves selected fields from the accepted Stage 04 buye
 
 ## Public Testnet checkout
 
-This Testnet pilot sells the synthetic Westlands caf� report for 0.10 test CCD.
+This Testnet pilot sells the synthetic Westlands café report for 0.10 test CCD.
 The buyer sets a spending cap, consents to the two request fields, and connects Concordium Wallet for Web.
 The wallet signs a one-time ownership challenge before the buyer reviews and
-approves the sponsored payment in the wallet. Render checks the anchored provider and Testnet
-accounts, estimates the fee, and produces the sponsor signature only at or below
-7.50 test CCD. The finalized fee can differ. PostgreSQL counts up to 100
+approves the sponsored payment in the wallet. Render verifies the anchored provider and
+Testnet accounts, then computes an upper estimate from the signed energy and the
+rates visible at the best and latest finalized blocks, including rate updates
+scheduled through the signed expiry. Missing, stale or unrecognized fee evidence
+blocks signing. The estimate must be at most 7.50 test CCD.
+
+The Concordium transaction header limits energy. A new chain rate update can
+take effect after the checks and before inclusion, so the finalized CCD fee can
+exceed the estimate. Signing is disabled by default. PostgreSQL counts up to 100
 issued sponsorship authorizations and binds each completed purchase to its
 verified buyer wallet. An expired wallet authorization can be replaced once a
 finalized block establishes that the original transfer cannot settle. Each
@@ -161,13 +167,19 @@ existing report and receipt. The browser checkout uses the wallet's native
 sponsored-transfer API.
 
 Deploy the existing Render provider from the merged branch using its current
-card generation, database, build and start settings. To enable judge checkout,
-set this Render environment variable:
+card generation, PostgreSQL, build and start settings. Render settings for the
+browser checkout:
 
 - TRUSTMESH_JUDGE_SPONSOR_SIGN_KEY is the 64-character lowercase hexadecimal
   signing key for the pinned Testnet sponsor account, credential 0, key 0.
   Keep this credential in Render's service environment. The buyer signs only
   in their wallet.
+- TRUSTMESH_JUDGE_ACCEPT_RATE_CHANGE_RISK defaults to false. For a funded
+  Testnet demo, set it to true only if you accept the possibility that a new
+  chain rate update raises the finalized fee above 7.50 test CCD. Keep it false
+  if 7.50 test CCD must be a guaranteed on-chain limit. Wallet verification,
+  quotes and recovery remain available with the sponsor key configured.
+
 Import the GitHub repository into Netlify on the main branch. netlify.toml
 defines the static build and the same-origin proxy to the existing Render
 service. Netlify needs no sponsor signing credentials. To build the static

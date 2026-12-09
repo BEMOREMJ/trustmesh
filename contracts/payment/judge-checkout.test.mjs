@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AccountAddress, buildBasicAccountSigner, signMessage } from '@concordium/web-sdk';
 import { AccountTransactionV1, Payload, Transaction } from '@concordium/web-sdk/transactions';
-import { matchesBody, sign, unsignedTransfer, verifyWallet } from './judge-checkout.mjs';
+import { matchesBody, observedFeeUpperEstimate, sign, unsignedTransfer, verifyWallet } from './judge-checkout.mjs';
 
 const terms = {
   buyer: '3HA8HjQA6txkABZK5m7CegcafdsuhKm2E5WbPQeBhDiyAhinuN',
@@ -15,6 +15,42 @@ const tx = unsignedTransfer(terms);
 const unsigned = Transaction.preFinalized(tx);
 const address = value => ({ value: AccountAddress.toBuffer(AccountAddress.fromBase58(value)) });
 const wrap = value => ({ value });
+
+const rate = (numerator, denominator = 1n) => ({ numerator, denominator });
+const view = (eur, ccd, pending = []) => ({
+  params: { euroPerEnergy: eur, microGTUPerEuro: ccd }, pending,
+});
+const update = (kind, value, at) => ({
+  effectiveTime: wrap(at),
+  effect: { oneofKind: kind, [kind]: wrap(value) },
+});
+
+test('fee estimate includes observed rate increases through the signed expiry', () => {
+  const energy = unsigned.header.energyAmount.value;
+  const expiry = 1800000000n;
+  assert.equal(energy, 635n);
+  const finalized = view(rate(1n, 100n), rate(1000n), [
+    update('euroPerEnergy', rate(2n, 100n), expiry),
+    update('microCcdPerEuro', rate(5000n), expiry + 1n),
+  ]);
+  const best = view(rate(1n, 100n), rate(1500n), [
+    update('microCcdPerEuro', rate(2000n), expiry - 1n),
+  ]);
+  assert.equal(observedFeeUpperEstimate(energy, expiry, [finalized, best]), 25_400n);
+  assert.equal(observedFeeUpperEstimate(energy, expiry, [view(rate(1n, 3n), rate(1n))]), 212n);
+});
+
+test('fee estimate rejects incomplete rate evidence and protocol changes through expiry', () => {
+  const expiry = 1800000000n;
+  const good = (...pending) => view(rate(1n, 100n), rate(1000n), pending);
+  const estimate = (...views) => observedFeeUpperEstimate(635n, expiry, views);
+  assert.equal(estimate(good(update('protocol', {}, expiry))), null);
+  assert.equal(estimate(good(update('protocol', {}, expiry + 1n))), 6350n);
+  assert.equal(estimate(good(update(undefined, {}, expiry))), null);
+  assert.equal(estimate(good(update('microCcdPerEuro', rate(1n, 0n), expiry))), null);
+  assert.equal(estimate(good({ effect: { oneofKind: 'euroPerEnergy' } })), null);
+  assert.equal(estimate(view(undefined, rate(1n))), null);
+});
 
 test('checkout accepts a wallet signature only for the matching account and challenge', async () => {
   const seed = '02'.repeat(32);

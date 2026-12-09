@@ -70,7 +70,7 @@ function render() {
   if (state === "new" || state === "expired") return;
   result.append(
     content("h3", "Verified provider and quote"),
-    content("p", "Price " + money(item.price_microccd) + " � Spending cap " + money(item.cap_microccd)),
+    content("p", "Price " + money(item.price_microccd) + " · Spending cap " + money(item.cap_microccd)),
     content("p", "Buyer wallet " + item.buyer),
     content("p", "Registry-verified payee " + item.payee),
     content("p", "Provider badge " + item.badge),
@@ -88,7 +88,7 @@ function render() {
     }
     return;
   }
-  result.append(content("p", "Pre-sign sponsor fee estimate " + money(item.estimated_fee_microccd)));
+  result.append(content("p", "Sponsor fee estimate before wallet approval " + money(item.estimated_fee_microccd)));
   if (state === "pending") {
     result.append(
       content("h3", "Waiting for finalized payment"),
@@ -107,7 +107,7 @@ function render() {
   explorer.href = "https://ccdexplorer.io/testnet/transaction/" + item.receipt.tx_hash;
   explorer.rel = "noopener noreferrer";
   result.append(
-    content("h3", "Westlands caf� report"),
+    content("h3", "Westlands café report"),
     content("p", item.report.limitation),
     ...item.report.indicators.map(line => content("p", line)),
     content("p", item.report.assessment),

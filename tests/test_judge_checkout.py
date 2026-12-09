@@ -20,6 +20,7 @@ class Node:
     calls = None
     proofs = None
     fee = 7_000_000
+    fee_problem = None
     evidence = None
 
     def __init__(self):
@@ -33,7 +34,10 @@ class Node:
         self.calls.append(action)
         if action == "estimate":
             assert terms["amount"] == PRICE and terms["payee"] == RECIPIENT
-            return {"fee": self.fee, "nonce": "1", "height": "100", "body": "a" * 64, "sponsor_key": "b" * 64}
+            if self.fee_problem:
+                return {"problem": self.fee_problem}
+            return {"observed_fee_upper": self.fee, "nonce": "1", "height": "100",
+                    "body": "a" * 64, "sponsor_key": "b" * 64}
         if action == "sign":
             return {"sponsored": True}
         assert terms["body"] == "a" * 64 and terms["nonce"] == "1"
@@ -51,9 +55,11 @@ def checkout(tmp_path):
             raise IdentityRejected("revoked")
         return controls["provider"]
 
-    def create(account=PAYER):
+    def create(account=PAYER, *, accept_rate_change_risk=True):
         app = FastAPI()
-        app.include_router(judge.judge_router(store, "unused seed", verify, node))
+        app.include_router(judge.judge_router(
+            store, "unused seed", verify, node, accept_rate_change_risk=accept_rate_change_risk,
+        ))
         client = TestClient(app, base_url="http://testserver/judge-api")
         if account is not None:
             challenge = wallet_challenge(client, account)
@@ -126,6 +132,23 @@ def test_fee_threshold_and_authorization_replay(checkout):
     assert node.calls.count("sign") == 1
     assert prepare(client).json()["purchase_id"] == purchase["purchase_id"]
     assert "authorization" not in client.get("/checkout").json()
+    node.fee_problem = "fee_evidence"
+    assert approve(client, purchase).status_code == 409
+    node.fee_problem = None
+    node.fee = judge.FEE_CAP + 1
+    assert approve(client, purchase).status_code == 409
+    assert node.calls.count("sign") == 1
+
+
+def test_signing_is_disabled_without_explicit_testnet_risk_acceptance(checkout):
+    client, node, _, create = checkout
+    default = create(accept_rate_change_risk=False)
+    purchase = prepare(default).json()
+    assert approve(default, purchase).status_code == 409
+    assert node.calls == []
+    assert approve(client, purchase).status_code == 200
+    assert approve(default, purchase).status_code == 409
+    assert node.calls == ["estimate", "sign"]
 
 
 def test_durable_limit_across_buyers(checkout, monkeypatch):

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import {
   AccountAddress, BlockHash, CcdAmount, SequenceNumber, TransactionExpiry, TransactionHash,
-  buildBasicAccountSigner, convertEnergyToMicroCcd,
+  buildBasicAccountSigner,
   verifyMessageSignature,
 } from '@concordium/web-sdk';
 import { ConcordiumGRPCNodeClient, credentials } from '@concordium/web-sdk/nodejs';
@@ -27,6 +27,7 @@ const fromProto = address => AccountAddress.fromBuffer(address.value).toString()
 const credentialKeys = info => info.accountCredentials[0]?.value?.contents?.credentialPublicKeys;
 const supportedAccount = (address, info) => info.accountAddress.toString() === address &&
   info.accountThreshold === 1 && credentialKeys(info)?.threshold === 1 && credentialKeys(info).keys[0];
+const MAX_BLOCK_AGE_MS = 30_000;
 
 export function matchesBody(item, tx) {
   if (item.blockItem.oneofKind !== 'accountTransactionV1') return false;
@@ -48,12 +49,79 @@ export function matchesBody(item, tx) {
     hex(body.rawPayload) === hex(Payload.serialize(expected.payload));
 }
 
+function validRate(rate) {
+  return typeof rate?.numerator === 'bigint' && rate.numerator > 0n &&
+    typeof rate.denominator === 'bigint' && rate.denominator > 0n;
+}
+
+function largerRate(left, right) {
+  return left.numerator * right.denominator >= right.numerator * left.denominator ? left : right;
+}
+
+// Upper estimate across both observed heads and all observed updates due by expiry.
+// Separate maxima deliberately cover any ordering of the two rate components.
+export function observedFeeUpperEstimate(energy, expiry, views) {
+  let maxEuro;
+  let maxCcd;
+  for (const { params, pending } of views) {
+    if (!validRate(params?.euroPerEnergy) || !validRate(params?.microGTUPerEuro)) return null;
+    maxEuro = maxEuro ? largerRate(maxEuro, params.euroPerEnergy) : params.euroPerEnergy;
+    maxCcd = maxCcd ? largerRate(maxCcd, params.microGTUPerEuro) : params.microGTUPerEuro;
+    for (const update of pending) {
+      // The protobuf TransactionTime is in seconds, as is the signed expiry.
+      const effective = update.effectiveTime?.value;
+      if (typeof effective !== 'bigint' || effective < 0n) return null;
+      if (effective > expiry) continue;
+      const effect = update.effect;
+      if (!effect?.oneofKind || effect.oneofKind === 'protocol') return null;
+      if (effect.oneofKind === 'euroPerEnergy') {
+        const rate = effect.euroPerEnergy?.value;
+        if (!validRate(rate)) return null;
+        maxEuro = largerRate(maxEuro, rate);
+      }
+      if (effect.oneofKind === 'microCcdPerEuro') {
+        const rate = effect.microCcdPerEuro?.value;
+        if (!validRate(rate)) return null;
+        maxCcd = largerRate(maxCcd, rate);
+      }
+    }
+  }
+  if (!maxEuro || !maxCcd) return null;
+  const numerator = energy * maxEuro.numerator * maxCcd.numerator;
+  const denominator = maxEuro.denominator * maxCcd.denominator;
+  return (numerator + denominator - 1n) / denominator;
+}
+
+async function observedFee(node, scope, tx, expiry) {
+  const hashes = [scope.lastFinalizedBlock];
+  if (BlockHash.toHexString(scope.bestBlock) !== BlockHash.toHexString(scope.lastFinalizedBlock)) {
+    hashes.push(scope.bestBlock);
+  }
+  const views = await Promise.all(hashes.map(async hash => {
+    const updates = node.client.getBlockPendingUpdates(BlockHash.toBlockHashInput(hash)).responses;
+    const [info, params, pending] = await Promise.all([
+      node.getBlockInfo(hash),
+      node.getBlockChainParameters(hash),
+      Array.fromAsync(updates),
+    ]);
+    return { info, params, pending };
+  }));
+  const now = Date.now();
+  if (!views[0].info.finalized || views.some(({ info }) => {
+    const age = now - info.blockSlotTime?.getTime();
+    return !Number.isFinite(age) || age < -MAX_BLOCK_AGE_MS || age > MAX_BLOCK_AGE_MS ||
+      info.protocolVersion !== scope.protocolVersion;
+  })) return null;
+  const signedEnergy = Transaction.preFinalized(tx).header.energyAmount.value;
+  return observedFeeUpperEstimate(signedEnergy, BigInt(expiry), views);
+}
+
 async function estimate(node, scope, terms) {
   const block = scope.lastFinalizedBlock;
   const buyer = AccountAddress.fromBase58(terms.buyer);
   const sponsor = AccountAddress.fromBase58(terms.sponsor);
-  const [params, buyerInfo, sponsorInfo, next] = await Promise.all([
-    node.getBlockChainParameters(block), node.getAccountInfo(buyer, block),
+  const [buyerInfo, sponsorInfo, next] = await Promise.all([
+    node.getAccountInfo(buyer, block),
     node.getAccountInfo(sponsor, block), node.getNextAccountNonce(buyer),
   ]);
   if (!supportedAccount(terms.buyer, buyerInfo) || !supportedAccount(terms.sponsor, sponsorInfo)) {
@@ -64,12 +132,14 @@ async function estimate(node, scope, terms) {
   }
   const nonce = next.nonce.value.toString();
   const tx = unsignedTransfer({ ...terms, nonce });
-  const fee = feeUnits(convertEnergyToMicroCcd(Transaction.getEnergyCost(tx), params));
+  const fee = await observedFee(node, scope, tx, terms.expiry);
+  if (fee === null || fee <= 0n) return { problem: 'fee_evidence' };
   if (fee > BigInt(terms.fee_limit)) return { problem: 'fee_threshold' };
   if (feeUnits(buyerInfo.accountAvailableBalance) < BigInt(terms.amount) ||
       feeUnits(sponsorInfo.accountAvailableBalance) < fee) return { problem: 'balance' };
   return {
-    nonce, body: bodyDigest(tx), fee: Number(fee), sponsor_key: credentialKeys(sponsorInfo).keys[0].verifyKey,
+    nonce, body: bodyDigest(tx), observed_fee_upper: Number(fee),
+    sponsor_key: credentialKeys(sponsorInfo).keys[0].verifyKey,
     height: scope.lastFinalizedBlockHeight.toString(),
   };
 }

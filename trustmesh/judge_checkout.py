@@ -69,7 +69,7 @@ class Estimate(Record):
     height: Annotated[str, Field(pattern=r"^[0-9]{1,20}$")]
     body: Digest
     sponsor_key: Digest
-    fee: Annotated[int, Field(gt=0)]
+    observed_fee_upper: Annotated[int, Field(gt=0)]
 
 
 def clock() -> int:
@@ -99,7 +99,10 @@ def configured_checkout(store):
         IdentityPin(token_id=1980, provider_origin=ORIGIN, owner=RECIPIENT, recipient=RECIPIENT),
         read_finalized_agent,
     )
-    return judge_router(store, seed, lambda: discovery.verify(BADGE))
+    return judge_router(
+        store, seed, lambda: discovery.verify(BADGE),
+        accept_rate_change_risk=os.getenv("TRUSTMESH_JUDGE_ACCEPT_RATE_CHANGE_RISK") == "true",
+    )
 
 
 def wallet_message(challenge: str) -> str:
@@ -156,7 +159,7 @@ def snapshot(row):
 
 def judge_router(
     store, seed: str, provider_reader: Callable[[], Provider],
-    node: Callable = run_node,
+    node: Callable = run_node, *, accept_rate_change_risk: bool = False,
 ) -> APIRouter:
     with store.transaction() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS judge_checkouts (
@@ -294,8 +297,8 @@ def judge_router(
             payment = approved_payment(row, approved)
             if row["receipt"]:
                 return response(snapshot(row))
-            if row["authorization"]:
-                return authorization_response(row)
+        if not accept_rate_change_risk:
+            raise HTTPException(409, "Sponsored payment is disabled because Testnet has no guaranteed CCD fee cap.")
 
         current = verified_provider()
         policy = POLICY.model_copy(update={"price_cap_microccd": payment.buyer_cap_microccd})
@@ -310,7 +313,8 @@ def judge_router(
         result = node("estimate", terms)
         if isinstance(result, dict) and result.get("problem"):
             messages = {
-                "fee_threshold": "The current sponsor fee estimate exceeds 7.50 test CCD.",
+                "fee_threshold": "Observed rates through expiry put the sponsor fee estimate above 7.50 test CCD.",
+                "fee_evidence": "Current or scheduled Testnet fee rates could not be checked through expiry.",
                 "buyer_pending": "The buyer wallet has a pending transaction. Check again after finality.",
                 "balance": "The buyer or sponsor wallet has insufficient Testnet funds.",
                 "wallet_shape": "Use a canonical Testnet wallet with one signing key.",
@@ -320,27 +324,32 @@ def judge_router(
             estimate = Estimate.model_validate(result)
         except ValueError:
             raise HTTPException(503, "The sponsor estimate is unavailable.") from None
-        if estimate.fee > FEE_CAP:
-            raise HTTPException(409, "The current sponsor fee estimate exceeds 7.50 test CCD.")
+        if estimate.observed_fee_upper > FEE_CAP:
+            raise HTTPException(409, "Observed rates through expiry put the sponsor fee estimate above 7.50 test CCD.")
 
         with store.transaction() as db:
             row = load(db, buyer)
             approved_payment(row, approved)
             if row["receipt"]:
                 return response(snapshot(row))
+            if clock() - started >= 15:
+                raise HTTPException(409, "The fee estimate aged while waiting. Try again.")
             if row["authorization"]:
-                return authorization_response(row)
+                if row["authorization_expired"] or row["body"] != estimate.body:
+                    raise HTTPException(409, "The previous authorization no longer matches the current Testnet state.")
+                db.execute("UPDATE judge_checkouts SET fee_estimate = ? WHERE buyer = ?",
+                           (estimate.observed_fee_upper, buyer))
+                return authorization_response(load(db, buyer))
             count = db.execute("SELECT COUNT(*) AS total FROM judge_authorizations")
             if count.fetchone()["total"] >= AUTHORIZATION_LIMIT:
                 raise HTTPException(409, "The pilot reached its sponsorship authorization limit.")
-            if clock() - started >= 15:
-                raise HTTPException(409, "The fee estimate aged while waiting. Try again.")
             db.execute("INSERT INTO judge_authorizations VALUES (?, ?, ?)",
                        (str(payment.attempt_id), buyer, estimate.body))
             authorization = node("sign", {**terms, **estimate.model_dump(), "seed": seed})
             db.execute("""UPDATE judge_checkouts
                 SET authorization = ?, body = ?, nonce = ?, start_height = ?, fee_estimate = ? WHERE buyer = ?""",
-                (json.dumps(authorization), estimate.body, estimate.nonce, estimate.height, estimate.fee, buyer))
+                (json.dumps(authorization), estimate.body, estimate.nonce, estimate.height,
+                 estimate.observed_fee_upper, buyer))
             return authorization_response(load(db, buyer))
 
     @router.post("/recover")
