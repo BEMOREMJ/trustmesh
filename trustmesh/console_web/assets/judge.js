@@ -54,6 +54,15 @@ async function api(path, body) {
     if (response.status === 404 && (path === "checkout" || path === "wallet/challenge")) {
       throw new Error("Testnet checkout is currently unavailable.");
     }
+    if (path === "authorize" && [502, 503, 504].includes(response.status)) {
+      const detail = typeof data.detail === "string"
+        ? data.detail.replace(/ Try again\.$/, "")
+        : "Testnet checkout is temporarily unavailable.";
+      const nextStep = item?.state === "pending"
+        ? "If you already approved in the wallet, use Check for finality. Otherwise, click Reopen wallet approval again."
+        : "Click Approve quote and open wallet again.";
+      throw new Error(detail + " " + nextStep);
+    }
     throw new Error(typeof data.detail === "string" ? data.detail : "Checkout is temporarily unavailable.");
   }
   return data;
@@ -91,8 +100,10 @@ function render() {
   result.append(content("p", "Sponsor fee estimate before wallet approval " + money(item.estimated_fee_microccd)));
   if (state === "pending") {
     result.append(
-      content("h3", "Waiting for finalized payment"),
-      content("p", "Reconnect the same Testnet wallet to recover the report and receipt."),
+      content("h3", submittedHash ? "Waiting for finalized payment" : "Sponsor authorization ready"),
+      content("p", submittedHash
+        ? "Reconnect the same Testnet wallet to recover the report and receipt."
+        : "Open wallet approval to continue. If you already approved in the wallet, check for finality."),
       action("Check for finality", recover),
     );
     if (canApprove && !submittedHash) result.append(action("Reopen wallet approval", approve));
@@ -155,7 +166,7 @@ async function approve() {
   const authorization = await api("authorize", {quote_sha256: item.quote_sha256});
   item = authorization;
   if (!authorization.authorization || account !== selected || connection !== revision) return;
-  const {Transaction, AccountAddress} = window.concordiumSDK;
+  const {Transaction} = window.concordiumSDK;
   const tx = Transaction.signableFromJSON(authorization.authorization);
   if (tx.header.sender.toString() !== selected ||
       tx.header.sponsor?.account.toString() !== item.sponsor ||
@@ -165,12 +176,20 @@ async function approve() {
     throw new Error("The wallet transaction differs from the reviewed quote.");
   }
   try {
-    const hash = await wallet.sendSponsoredTransaction(AccountAddress.fromBase58(selected), tx);
+    // The extension compares this argument directly with its list of Base58 strings.
+    const hash = await wallet.sendSponsoredTransaction(selected, tx);
     if (connection !== revision) return;
-    submittedHash = hash;
-  } catch {
+    if (typeof hash === "string" && /^[a-f0-9]{64}$/i.test(hash)) {
+      submittedHash = hash.toLowerCase();
+    }
+  } catch (problem) {
     if (connection !== revision) return;
-    throw new Error("The wallet returned no transaction hash. TrustMesh will keep checking for finality.");
+    if (problem?.message === "Site is not whitelisted") {
+      throw new Error("Unlock Concordium Wallet and check that this site is connected to the selected Testnet account.");
+    }
+  }
+  if (!submittedHash) {
+    throw new Error("The wallet returned no transaction hash. If you already approved, use Check for finality before reopening wallet approval.");
   }
   await recover();
 }
