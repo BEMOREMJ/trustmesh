@@ -19,6 +19,7 @@ from .identity import (
     IdentityPin, badge_for, clean_https, require_card_binding,
 )
 from .concordium_settlement import ConcordiumSettlementNode
+from .judge_checkout import configured_checkout
 from .provider_settlement import Confirmation, ProviderSettlement
 from .purchase_api import PAYER, PurchaseAPI, configured_purchases
 from .provider_store import PostgresProviderStore
@@ -243,8 +244,12 @@ def configured_app() -> FastAPI:
         def check_paid_readiness() -> None:
             purchases.store.require_available()
             node.require_network()
-    return create_app(Path(os.environ.get("TRUSTMESH_CARD_DIRECTORY", "cards")),
-                      digest, token, purchases, settlement, confirmation, check_paid_readiness)
+    app = create_app(Path(os.environ.get("TRUSTMESH_CARD_DIRECTORY", "cards")),
+                     digest, token, purchases, settlement, confirmation, check_paid_readiness)
+    checkout = configured_checkout(purchases.store if purchases else None)
+    if checkout is not None:
+        app.include_router(checkout)
+    return app
 
 
 def main() -> None:

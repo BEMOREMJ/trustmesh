@@ -144,3 +144,42 @@ Quotes, approvals, simulated receipts and reports persist in the ignored `.previ
 The storefront offers one Testnet pilot candidate and two additional synthetic services. All storefront checkout uses the no-funds rehearsal, including the Testnet candidate. Purchase activity and recorded Testnet evidence have separate views.
 
 The recorded Testnet view serves selected fields from the accepted Stage 04 buyer record, including the original synthetic report. Its SHA-256 matches the funded report digest. The view serves historical data and never contacts the Testnet signer or hosted provider.
+
+## Judge browser checkout
+
+This Testnet pilot sells the synthetic Westlands café report for 0.10 test CCD.
+The buyer sets a spending cap, consents to the two request fields, and signs in
+Concordium Wallet for Web. Render checks the anchored provider and Testnet
+accounts, estimates the fee, and produces the sponsor signature only at or below
+7.50 test CCD. The finalized fee can differ. PostgreSQL counts up to 100
+issued sponsorship authorizations and binds each completed purchase to its
+invited wallet. An expired wallet authorization can be replaced once a
+finalized block establishes that the original transfer cannot settle. Each
+replacement counts separately. Reopening with the same invitation retrieves the
+existing report and receipt. The browser checkout uses the wallet's native
+sponsored-transfer API.
+
+Deploy the existing Render provider from the merged branch using its current
+card generation, database, build and start settings. To enable judge checkout,
+save these two Render environment variables together:
+
+- TRUSTMESH_JUDGE_SPONSOR_SIGN_KEY is the 64-character lowercase hexadecimal
+  signing key for the pinned Testnet sponsor account, credential 0, key 0.
+  Keep this credential in Render's service environment. The buyer signs only
+  in their wallet.
+- TRUSTMESH_JUDGE_INVITES is a JSON object whose keys are canonical public
+  buyer Testnet addresses and whose values are SHA-256 hashes of separate
+  high-entropy invitation codes. Use a cryptographic random generator for
+  each code, such as Python's secrets.token_urlsafe(32). Give each judge the
+  original code privately and save only its hash on Render.
+
+Import the GitHub repository into Netlify on the main branch. netlify.toml
+defines the static build and the same-origin proxy to the existing Render
+service. Netlify needs no sponsor or invitation secrets. To build the static
+site locally after npm ci --omit=dev --prefix contracts/payment, run
+node contracts/payment/build-judge-site.mjs.
+
+Run python -m pytest -q and node --test contracts/payment/*.test.mjs for the
+policy, signing serialization, reconciliation, and fixture regressions.
+For a live acceptance run, compare the transaction and report digests before
+and after reopening checkout in a fresh tab with the original invitation.

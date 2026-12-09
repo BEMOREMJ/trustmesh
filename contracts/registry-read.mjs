@@ -1,5 +1,13 @@
-import { BlockHash, ContractAddress, Parameter, ReceiveName, ReturnValue } from '@concordium/web-sdk';
-import { ConcordiumGRPCNodeClient, credentials } from '@concordium/web-sdk/nodejs';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+
+// Render installs the checkout lockfile under payment/. Older local proofs may
+// use the standalone contracts/ installation.
+const resolver = createRequire(new URL('./payment/package.json', import.meta.url));
+const { BlockHash, ContractAddress, Parameter, ReceiveName, ReturnValue } =
+    await import(pathToFileURL(resolver.resolve('@concordium/web-sdk')).href);
+const { ConcordiumGRPCNodeClient, credentials } =
+    await import(pathToFileURL(resolver.resolve('@concordium/web-sdk/nodejs')).href);
 
 const [token, endpoint = 'grpc.testnet.concordium.com:20000'] = process.argv.slice(2);
 const node = new URL(`https://${endpoint}`);

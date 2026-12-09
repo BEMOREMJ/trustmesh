@@ -9,3 +9,4 @@ node_modules/
 .stage03-runtime/
 .stage04-runtime/
 .preview/
+.netlify-dist/

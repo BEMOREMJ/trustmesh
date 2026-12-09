@@ -1,0 +1,329 @@
+"""Invited Concordium Testnet checkout on the existing hosted provider."""
+
+import json
+import os
+import re
+import subprocess
+from collections.abc import Callable
+from hashlib import sha256
+from pathlib import Path
+from secrets import compare_digest
+from time import time
+from typing import Annotated, Literal
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import Field
+
+from .catalog import CatalogFulfillment
+from .contracts import Approval, Digest, HttpUrl, IdentityRejected, Intent, NETWORK, PaymentRequest, Provider
+from .contracts import Quote, Receipt, Record, SERVICE, SponsorPolicy
+from .identity import IdentityPin
+from .policy import denial_reason, digest, same_provider
+from .provider_store import PostgresProviderStore
+from .purchase_api import BADGE, ORIGIN, PRICE, RECIPIENT, SPONSOR
+from .registry import read_finalized_agent
+from .sponsor_first import FEE_CAP, GENESIS
+from .stage04 import DirectPinnedDiscovery, INPUTS, POLICY
+
+AUTHORIZATION_LIMIT = 100
+SCRIPT = Path(__file__).resolve().parents[1] / "contracts/payment/judge-checkout.mjs"
+SPONSOR_POLICY = SponsorPolicy(revision="judge-testnet-v1", sponsor=SPONSOR, max_fee_microccd=FEE_CAP)
+ADDRESS = re.compile(r"[1-9A-HJ-NP-Za-km-z]{50}")
+TOKEN = re.compile(r"[A-Za-z0-9_-]{32,128}")
+MAX_QUOTE_CAP = 2**53 - 1
+
+
+class Conditions(Record):
+    account: str
+    genesis: Literal[GENESIS]
+    service: Literal[SERVICE]
+    cap_microccd: Annotated[int, Field(gt=0, le=MAX_QUOTE_CAP)]
+    disclosure_allowed: Literal[True]
+
+
+class Approved(Record):
+    quote_sha256: Digest
+
+
+class Recovery(Record):
+    tx_hash: Digest | None = None
+
+
+class Estimate(Record):
+    nonce: Annotated[str, Field(pattern=r"^[1-9][0-9]{0,19}$")]
+    height: Annotated[str, Field(pattern=r"^[0-9]{1,20}$")]
+    body: Digest
+    sponsor_key: Digest
+    fee: Annotated[int, Field(gt=0)]
+
+
+def clock() -> int:
+    return int(time())
+
+
+def run_node(action: str, terms: dict):
+    # The signing seed travels only on stdin. Legacy child processes do not need this credential.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("TRUSTMESH_JUDGE_")}
+    try:
+        call = subprocess.run(
+            ["node", str(SCRIPT)], input=json.dumps({"action": action, **terms}),
+            env=env, text=True, capture_output=True, check=True, timeout=24 if action == "recover" else 12,
+        )
+        return json.loads(call.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise HTTPException(503, "Concordium Testnet checkout is temporarily unavailable.") from None
+
+
+def configured_checkout(store):
+    raw = os.getenv("TRUSTMESH_JUDGE_INVITES")
+    seed = os.getenv("TRUSTMESH_JUDGE_SPONSOR_SIGN_KEY")
+    if not raw and not seed:
+        return None
+    if not raw or not seed or not isinstance(store, PostgresProviderStore):
+        raise ValueError("Judge checkout requires its invitation list, sponsor key, and persistent PostgreSQL.")
+    try:
+        if not re.fullmatch(r"[a-f0-9]{64}", seed):
+            raise ValueError
+        invites = json.loads(raw)
+        if not isinstance(invites, dict) or not invites or not all(
+            ADDRESS.fullmatch(account) and isinstance(token_hash, str) and re.fullmatch(r"[a-f0-9]{64}", token_hash)
+            and account not in (SPONSOR, RECIPIENT)
+            for account, token_hash in invites.items()
+        ) or len(set(invites.values())) != len(invites):
+            raise ValueError
+    except (ValueError, TypeError):
+        raise ValueError("Invalid judge invitation or sponsor configuration.") from None
+    discovery = DirectPinnedDiscovery(
+        IdentityPin(token_id=1980, provider_origin=ORIGIN, owner=RECIPIENT, recipient=RECIPIENT),
+        read_finalized_agent,
+    )
+    return judge_router(store, invites, seed, lambda: discovery.verify(BADGE))
+
+
+def terms_for(payment: PaymentRequest) -> dict:
+    quote = payment.quote
+    return {
+        "buyer": payment.expected_payer, "payee": quote.recipient, "sponsor": quote.sponsor,
+        "amount": quote.price_microccd, "expiry": payment.expires_at, "fee_limit": FEE_CAP,
+    }
+
+
+def load(db, buyer):
+    return db.execute("SELECT * FROM judge_checkouts WHERE buyer = ?", (buyer,)).fetchone()
+
+
+def payment_for(row):
+    if row is None:
+        raise HTTPException(404, "Start a checkout first.")
+    return PaymentRequest.model_validate_json(row["payment"])
+
+
+def snapshot(row):
+    if row is None:
+        return {"state": "new"}
+    payment = payment_for(row)
+    quote = payment.quote
+    receipt = Receipt.model_validate_json(row["receipt"]) if row["receipt"] else None
+    report = json.loads(row["report"]) if receipt else None
+    if receipt:
+        state = "completed"
+    elif row["authorization"] and not row["authorization_expired"]:
+        state = "pending"
+    else:
+        state = "expired" if clock() >= payment.expires_at - 10 else "review"
+    return {
+        "state": state, "purchase_id": str(quote.intent.purchase_id),
+        "quote_sha256": payment.quote_sha256, "buyer": payment.expected_payer,
+        "price_microccd": quote.price_microccd, "cap_microccd": payment.buyer_cap_microccd,
+        "payee": quote.recipient, "sponsor": quote.sponsor, "expiry": payment.expires_at,
+        "badge": payment.provider.badge, "card_sha256": payment.provider.card_sha256,
+        "provider_finalized_block": payment.provider.finalized_block,
+        "fee_threshold_microccd": FEE_CAP, "estimated_fee_microccd": row["fee_estimate"],
+        "receipt": receipt.model_dump(mode="json") if receipt else None,
+        "report": report, "report_sha256": row["report_sha256"],
+    }
+
+
+def judge_router(
+    store, invites: dict[str, str], seed: str, provider_reader: Callable[[], Provider],
+    node: Callable = run_node,
+) -> APIRouter:
+    with store.transaction() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS judge_checkouts (
+            buyer TEXT PRIMARY KEY, payment TEXT NOT NULL, authorization TEXT,
+            body TEXT, nonce TEXT, start_height TEXT, fee_estimate INTEGER,
+            tx_hash TEXT UNIQUE, receipt TEXT, report TEXT, report_sha256 TEXT,
+            authorization_expired INTEGER NOT NULL DEFAULT 0
+        )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS judge_authorizations (
+            purchase_id TEXT PRIMARY KEY, buyer TEXT NOT NULL, body TEXT NOT NULL UNIQUE
+        )""")
+    router = APIRouter(prefix="/judge-api")
+
+    def session(request: Request) -> str:
+        scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+        token_hash = sha256(token.encode()).hexdigest() if scheme == "Bearer" and TOKEN.fullmatch(token) else ""
+        for account, expected in invites.items():
+            if compare_digest(token_hash, expected):
+                return account
+        raise HTTPException(401, "Enter a valid judge invitation.")
+
+    def verified_provider():
+        try:
+            return provider_reader()
+        except IdentityRejected:
+            raise HTTPException(409, "The provider badge, Agent Card or registered payee could not be verified.") from None
+
+    def response(data):
+        return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+    @router.get("/checkout")
+    def review(buyer: str = Depends(session)):
+        with store.transaction() as db:
+            return response({"invited_wallet": buyer, **snapshot(load(db, buyer))})
+
+    @router.post("/quote")
+    def quote(conditions: Conditions, buyer: str = Depends(session)):
+        if buyer != conditions.account:
+            raise HTTPException(403, "Connect the Testnet wallet bound to this invitation.")
+        if conditions.cap_microccd < PRICE:
+            raise HTTPException(409, "The 0.10 test CCD quote exceeds your spending cap.")
+        with store.transaction() as db:
+            row = load(db, buyer)
+            if row and row["authorization"] and not row["authorization_expired"]:
+                return response(snapshot(row))
+        provider = verified_provider()
+        purchase_id = uuid4()
+        now = clock()
+        intent = Intent(purchase_id=purchase_id, buyer=buyer, service=SERVICE, inputs=INPUTS)
+        offer = Quote(
+            quote_id=uuid4(), intent=intent, badge=provider.badge, origin=ORIGIN,
+            resource=HttpUrl(f"{ORIGIN}v1/purchases/{purchase_id}/report"), network=NETWORK,
+            protocol_version=2, scheme="exact", payment_flow="upfront", asset="CCD",
+            price_microccd=PRICE, recipient=RECIPIENT, sponsor=SPONSOR, expiry=now + 120,
+        )
+        policy = POLICY.model_copy(update={"price_cap_microccd": conditions.cap_microccd})
+        if denial_reason(intent, provider, policy, offer, SPONSOR_POLICY, None, now) != "approval_required":
+            raise HTTPException(409, "The verified provider or quote is outside your purchase conditions.")
+        payment = PaymentRequest(
+            attempt_id=purchase_id, quote=offer, quote_sha256=digest(offer), policy_revision=policy.revision,
+            buyer_cap_microccd=conditions.cap_microccd, provider=provider, expected_payer=buyer,
+            sponsor_policy=SPONSOR_POLICY, expires_at=offer.expiry,
+        )
+        with store.transaction() as db:
+            row = load(db, buyer)
+            if not row or not row["authorization"] or row["authorization_expired"]:
+                db.execute("""INSERT INTO judge_checkouts (buyer, payment) VALUES (?, ?)
+                    ON CONFLICT(buyer) DO UPDATE SET payment = excluded.payment,
+                    authorization = NULL, body = NULL, nonce = NULL, start_height = NULL, fee_estimate = NULL,
+                    authorization_expired = 0""", (buyer, payment.model_dump_json()))
+            return response(snapshot(load(db, buyer)))
+
+    def approved_payment(row, approved):
+        payment = payment_for(row)
+        if approved.quote_sha256 != payment.quote_sha256:
+            raise HTTPException(409, "The quote changed. Review it again.")
+        if clock() >= payment.expires_at - 10:
+            raise HTTPException(410, "The quote expired. Reopen checkout to view its current state.")
+        return payment
+
+    def authorization_response(row):
+        return response({**snapshot(row), "authorization": json.loads(row["authorization"])})
+
+    @router.post("/authorize")
+    def authorize(approved: Approved, buyer: str = Depends(session)):
+        with store.transaction() as db:
+            row = load(db, buyer)
+            payment = approved_payment(row, approved)
+            if row["receipt"]:
+                return response(snapshot(row))
+            if row["authorization"]:
+                return authorization_response(row)
+
+        current = verified_provider()
+        policy = POLICY.model_copy(update={"price_cap_microccd": payment.buyer_cap_microccd})
+        owner = Approval(approval_id=payment.attempt_id, policy_revision=policy.revision,
+                         quote_sha256=approved.quote_sha256, expires_at=payment.expires_at)
+        if not same_provider(payment.provider, current) or denial_reason(
+            payment.quote.intent, current, policy, payment.quote, SPONSOR_POLICY, owner, clock(),
+        ) is not None:
+            raise HTTPException(409, "The approved quote or verified provider changed.")
+        terms = terms_for(payment)
+        started = clock()
+        result = node("estimate", terms)
+        if isinstance(result, dict) and result.get("problem"):
+            messages = {
+                "fee_threshold": "The current sponsor fee estimate exceeds 7.50 test CCD.",
+                "buyer_pending": "The buyer wallet has a pending transaction. Check again after finality.",
+                "balance": "The buyer or sponsor wallet has insufficient Testnet funds.",
+                "wallet_shape": "Use a canonical Testnet wallet with one signing key.",
+            }
+            raise HTTPException(409, messages.get(result["problem"], "The fee estimate is unavailable."))
+        try:
+            estimate = Estimate.model_validate(result)
+        except ValueError:
+            raise HTTPException(503, "The sponsor estimate is unavailable.") from None
+        if estimate.fee > FEE_CAP:
+            raise HTTPException(409, "The current sponsor fee estimate exceeds 7.50 test CCD.")
+
+        with store.transaction() as db:
+            row = load(db, buyer)
+            approved_payment(row, approved)
+            if row["receipt"]:
+                return response(snapshot(row))
+            if row["authorization"]:
+                return authorization_response(row)
+            count = db.execute("SELECT COUNT(*) AS total FROM judge_authorizations")
+            if count.fetchone()["total"] >= AUTHORIZATION_LIMIT:
+                raise HTTPException(409, "The pilot reached its sponsorship authorization limit.")
+            if clock() - started >= 15:
+                raise HTTPException(409, "The fee estimate aged while waiting. Try again.")
+            db.execute("INSERT INTO judge_authorizations VALUES (?, ?, ?)",
+                       (str(payment.attempt_id), buyer, estimate.body))
+            authorization = node("sign", {**terms, **estimate.model_dump(), "seed": seed})
+            db.execute("""UPDATE judge_checkouts
+                SET authorization = ?, body = ?, nonce = ?, start_height = ?, fee_estimate = ? WHERE buyer = ?""",
+                (json.dumps(authorization), estimate.body, estimate.nonce, estimate.height, estimate.fee, buyer))
+            return authorization_response(load(db, buyer))
+
+    @router.post("/recover")
+    def recover(query: Recovery, buyer: str = Depends(session)):
+        with store.transaction() as db:
+            row = load(db, buyer)
+            if not row or row["receipt"] or not row["authorization"] or row["authorization_expired"]:
+                return response(snapshot(row))
+            payment = payment_for(row)
+            terms = {**terms_for(payment), "body": row["body"], "nonce": row["nonce"],
+                     "height": row["start_height"], "hint": query.tx_hash}
+        evidence = node("recover", terms)
+        if evidence is None:
+            return response(snapshot(row))
+        if evidence == {"expired": True}:
+            with store.transaction() as db:
+                latest = load(db, buyer)
+                if latest["body"] == terms["body"] and not latest["receipt"]:
+                    db.execute("UPDATE judge_checkouts SET authorization_expired = 1 WHERE buyer = ?", (buyer,))
+                return response(snapshot(load(db, buyer)))
+        try:
+            receipt = Receipt(
+                **evidence, attempt_id=payment.attempt_id, quote_sha256=payment.quote_sha256,
+                network=NETWORK, asset="CCD",
+            )
+        except (ValueError, TypeError):
+            raise HTTPException(503, "Finalized receipt evidence was invalid.") from None
+        quote = payment.quote
+        if (receipt.payer, receipt.recipient, receipt.amount_microccd, receipt.sponsor) != (
+            buyer, quote.recipient, quote.price_microccd, quote.sponsor,
+        ):
+            raise HTTPException(409, "Finalized receipt does not match the sponsored purchase.")
+        report = CatalogFulfillment().retrieve(quote, receipt)
+        with store.transaction() as db:
+            row = load(db, buyer)
+            if row["body"] == terms["body"] and not row["receipt"]:
+                db.execute("""UPDATE judge_checkouts SET tx_hash = ?, receipt = ?, report = ?, report_sha256 = ?
+                    WHERE buyer = ?""", (receipt.tx_hash, receipt.model_dump_json(), report.model_dump_json(),
+                                         digest(report), buyer))
+            return response(snapshot(load(db, buyer)))
+    return router
