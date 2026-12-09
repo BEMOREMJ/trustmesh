@@ -75,6 +75,13 @@ def render_card(pin: IdentityPin) -> bytes:
     return raw
 
 
+def read_card_file(cards: Path, digest: str) -> bytes:
+    if re.fullmatch(r"[a-f0-9]{64}", digest) is None:
+        raise FileNotFoundError("Invalid Agent Card release identifier")
+    with (cards / f"{digest}.json").open("rb") as handle:
+        return handle.read(MAX_RESPONSE_BYTES + 1)
+
+
 def create_app(
     cards: Path, current_digest: str | None, token: str | None, purchases: PurchaseAPI | None = None,
     settlement: ProviderSettlement | None = None, confirmation_token: str | None = None,
@@ -88,11 +95,8 @@ def create_app(
 
     @app.get("/cards/{digest}.json")
     def versioned_card(digest: str) -> Response:
-        if re.fullmatch(r"[a-f0-9]{64}", digest) is None:
-            raise HTTPException(status_code=404)
         try:
-            with (cards / f"{digest}.json").open("rb") as handle:
-                raw = handle.read(MAX_RESPONSE_BYTES + 1)
+            raw = read_card_file(cards, digest)
         except OSError:
             raise HTTPException(status_code=404) from None
         if len(raw) > MAX_RESPONSE_BYTES or hashlib.sha256(raw).hexdigest() != digest:
@@ -244,9 +248,9 @@ def configured_app() -> FastAPI:
         def check_paid_readiness() -> None:
             purchases.store.require_available()
             node.require_network()
-    app = create_app(Path(os.environ.get("TRUSTMESH_CARD_DIRECTORY", "cards")),
-                     digest, token, purchases, settlement, confirmation, check_paid_readiness)
-    checkout = configured_checkout(purchases.store if purchases else None)
+    cards = Path(os.environ.get("TRUSTMESH_CARD_DIRECTORY", "cards"))
+    app = create_app(cards, digest, token, purchases, settlement, confirmation, check_paid_readiness)
+    checkout = configured_checkout(purchases.store if purchases else None, lambda digest: read_card_file(cards, digest))
     if checkout is not None:
         app.include_router(checkout)
     return app

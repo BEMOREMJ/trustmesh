@@ -46,5 +46,6 @@ try {
     process.stdout.write(`${JSON.stringify(proof)}\n`, () => process.exit(0));
 } catch (error) {
     console.error(error instanceof Error ? error.message : 'Registry query failed');
-    process.exit(1);
+    const temporary = ['UNAVAILABLE', 'DEADLINE_EXCEEDED', 14, 4].includes(error?.code);
+    process.exit(temporary ? 75 : 1);
 }

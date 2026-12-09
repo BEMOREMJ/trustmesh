@@ -2,18 +2,20 @@ import json
 import subprocess
 from io import BytesIO
 from pathlib import Path
+from time import monotonic
 
 from pydantic import HttpUrl
 
 from .contracts import NETWORK, IdentityRejected
 from .identity import (
-    REGISTRY_INDEX, REGISTRY_SUBINDEX, ConcordiumDiscovery, FinalizedAgent, IdentityPin, badge_for,
+    REGISTRY_INDEX, REGISTRY_SUBINDEX, ConcordiumDiscovery, FinalizedAgent, IdentityPin, IdentityUnavailable, badge_for,
     base58check,
 )
 
 TESTNET_GENESIS = "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796"
 DEFAULT_NODE = "grpc.testnet.concordium.com:20000"
 NODE_READER = Path(__file__).resolve().parent.parent / "contracts" / "registry-read.mjs"
+TEMPORARY_READER_FAILURE = 75
 
 
 def decode_agent_view(raw: bytes, finalized_block: str) -> FinalizedAgent:
@@ -77,18 +79,29 @@ def decode_agent_view(raw: bytes, finalized_block: str) -> FinalizedAgent:
 
 def read_finalized_agent(
     token_id: int, endpoint: str = DEFAULT_NODE, *, reader: Path = NODE_READER,
+    retry_transient: bool = False,
 ) -> FinalizedAgent:
     try:
-        result = subprocess.run(
-            ["node", str(reader), str(token_id), endpoint], check=True,
-            capture_output=True, timeout=12,
-        )
+        command = ["node", str(reader), str(token_id), endpoint]
+        deadline = monotonic() + 12
+        result = subprocess.run(command, capture_output=True, timeout=12)
+        remaining = deadline - monotonic()
+        if retry_transient and result.returncode == TEMPORARY_READER_FAILURE and remaining >= 1:
+            result = subprocess.run(command, capture_output=True, timeout=remaining)
+        if result.returncode == TEMPORARY_READER_FAILURE:
+            raise IdentityUnavailable("The finalized Testnet Registry is temporarily unavailable. Try again.")
+        result.check_returncode()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise IdentityUnavailable("The finalized Testnet Registry could not be read. Try again.") from exc
+    except subprocess.CalledProcessError as exc:
+        raise IdentityRejected("finalized Testnet Registry query failed") from exc
+    try:
         proof = json.loads(result.stdout)
         if proof["genesis"] != TESTNET_GENESIS:
             raise ValueError("wrong Testnet genesis")
         return decode_agent_view(bytes.fromhex(proof["agent_view_hex"]), proof["finalized_block"])
-    except (subprocess.SubprocessError, OSError, TypeError, ValueError, KeyError) as exc:
-        raise IdentityRejected("finalized Testnet Registry query failed") from exc
+    except (TypeError, ValueError, KeyError) as exc:
+        raise IdentityRejected("invalid finalized Testnet Registry proof") from exc
 
 
 def main() -> None:

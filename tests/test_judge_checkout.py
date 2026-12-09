@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from trustmesh import judge_checkout as judge
 from trustmesh.contracts import IdentityRejected, SERVICE
+from trustmesh.identity import IdentityUnavailable
 from trustmesh.provider_store import PostgresProviderStore
 from trustmesh.purchase_api import PAYER, PRICE, RECIPIENT, SPONSOR
 from trustmesh.sponsor_first import fixture_provider
@@ -82,8 +83,8 @@ def checkout(judge_store):
     provider = fixture_provider()
     controls = {"provider": provider}
     def verify():
-        if controls["provider"] is None:
-            raise IdentityRejected("revoked")
+        if isinstance(controls["provider"], IdentityRejected):
+            raise controls["provider"]
         return controls["provider"]
 
     def create(account=PAYER, *, accept_rate_change_risk=True):
@@ -144,7 +145,11 @@ def test_wallet_session_and_pre_sign_conditions(checkout):
     purchase = prepare(client).json()
     assert purchase["buyer"] == PAYER and purchase["payee"] == RECIPIENT
     assert client.post("/authorize", json={"quote_sha256": "0" * 64}).status_code == 409
-    controls["provider"] = None
+    controls["provider"] = IdentityUnavailable("The finalized Testnet Registry is temporarily unavailable. Try again.")
+    unavailable = approve(client, purchase)
+    assert unavailable.status_code == 503
+    assert "finalized Testnet Registry" in unavailable.json()["detail"]
+    controls["provider"] = IdentityRejected("revoked")
     assert approve(client, purchase).status_code == 409
     assert node.calls == []
 

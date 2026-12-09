@@ -11,8 +11,8 @@ from trustmesh.contracts import NETWORK, IdentityRejected
 from trustmesh.fixtures import (
     BUYER_PAYER, NOW, POLICY, SPONSOR, FixtureFulfillment, FixturePayment, FixtureQuotes, intent,
 )
-from trustmesh.identity import ConcordiumDiscovery, FinalizedAgent, IdentityPin, badge_for, card_path
-from trustmesh.provider import PROBE_MESSAGE, WELL_KNOWN, create_app, render_card
+from trustmesh.identity import ConcordiumDiscovery, FinalizedAgent, IdentityPin, IdentityUnavailable, badge_for, card_path
+from trustmesh.provider import PROBE_MESSAGE, WELL_KNOWN, create_app, read_card_file, render_card
 from trustmesh.registry import TESTNET_GENESIS, decode_agent_view, read_finalized_agent
 from trustmesh.store import Store
 from trustmesh.workflow import Workflow
@@ -155,6 +155,27 @@ def test_provider_serves_exact_card_and_authenticates_a2a(tmp_path: Path):
     assert client.get(card_path(DIGEST)).status_code == 503
 
 
+def test_local_card_verification_uses_served_bytes_and_checks_finalized_record(tmp_path, monkeypatch):
+    path = tmp_path / f"{DIGEST}.json"
+    path.write_bytes(CARD)
+    monkeypatch.setattr(identity, "fetch_bytes", lambda *args: pytest.fail("unexpected public card request"))
+    discovery = ConcordiumDiscovery(
+        PIN, lambda token: RECORD, read_card=lambda digest: read_card_file(tmp_path, digest),
+    )
+    badge = badge_for(PIN.token_id)
+    assert discovery.verify(badge).card_sha256 == DIGEST
+    path.write_bytes(CARD + b" ")
+    with pytest.raises(IdentityRejected, match="card digest mismatch"):
+        discovery.verify(badge)
+    discovery.read_finalized = lambda token: RECORD.model_copy(update={"status": "revoked"})
+    with pytest.raises(IdentityRejected, match="finalized Registry binding failed"):
+        discovery.verify(badge)
+    discovery.read_finalized = lambda token: RECORD
+    path.unlink()
+    with pytest.raises(IdentityUnavailable, match="anchored Agent Card could not be read"):
+        discovery.verify(badge)
+
+
 @pytest.fixture
 def agent_view_bytes():
     uri = str(RECORD.card_uri).encode()
@@ -181,7 +202,7 @@ def test_node_bridge_requires_testnet_genesis(agent_view_bytes, monkeypatch):
 
     def run(command, **kwargs):
         assert command[2:] == ["15", "node.example:20000"]
-        assert kwargs == {"check": True, "capture_output": True, "timeout": 12}
+        assert kwargs == {"capture_output": True, "timeout": 12}
         return subprocess.CompletedProcess(command, 0, stdout=dumps(proof).encode())
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -189,6 +210,33 @@ def test_node_bridge_requires_testnet_genesis(agent_view_bytes, monkeypatch):
     proof["genesis"] = "0" * 64
     with pytest.raises(IdentityRejected):
         read_finalized_agent(15, "node.example:20000")
+
+
+@pytest.mark.parametrize("codes, rejection", [
+    ([75, 0], None), ([75, 75], IdentityUnavailable), ([1], IdentityRejected),
+])
+def test_checkout_registry_retries_only_temporary_transport_errors(agent_view_bytes, monkeypatch, codes, rejection):
+    import json
+    import subprocess
+
+    proof = {"genesis": TESTNET_GENESIS, "finalized_block": "c" * 64, "agent_view_hex": agent_view_bytes.hex()}
+    results = iter(codes)
+    timeouts = []
+
+    def run(command, *, capture_output, timeout):
+        assert capture_output
+        timeouts.append(timeout)
+        return subprocess.CompletedProcess(command, next(results), stdout=json.dumps(proof).encode())
+
+    monkeypatch.setattr(subprocess, "run", run)
+    if rejection is None:
+        assert read_finalized_agent(15, retry_transient=True).finalized_block == "c" * 64
+    else:
+        with pytest.raises(rejection) as raised:
+            read_finalized_agent(15, retry_transient=True)
+        assert type(raised.value) is rejection
+    assert len(timeouts) == len(codes)
+    assert all(0 < timeout <= 12 for timeout in timeouts)
 
 # Public Concordium Testnet responses captured at finalized height 51,802,021.
 TESTNET_CAPTURE_BLOCK = "97d1db23a458b5f06ed5be60c13da6b665fb990e6578d723caa55aefbefd52f3"

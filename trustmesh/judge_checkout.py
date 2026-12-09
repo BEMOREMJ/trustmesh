@@ -1,10 +1,12 @@
 """Public Concordium Testnet checkout on the existing hosted provider."""
 
 import json
+import logging
 import os
 import re
 import subprocess
 from collections.abc import Callable
+from functools import partial
 from hashlib import sha256
 from hmac import digest as hmac_digest
 from pathlib import Path
@@ -20,7 +22,7 @@ from pydantic import Field
 from .catalog import CatalogFulfillment
 from .contracts import Approval, Digest, HttpUrl, IdentityRejected, Intent, NETWORK, PaymentRequest, Provider
 from .contracts import Quote, Receipt, Record, SERVICE, SponsorPolicy
-from .identity import IdentityPin
+from .identity import IdentityPin, IdentityUnavailable
 from .policy import denial_reason, digest, same_provider
 from .provider_store import PostgresProviderStore
 from .purchase_api import BADGE, ORIGIN, PRICE, RECIPIENT, SPONSOR
@@ -29,6 +31,7 @@ from .sponsor_first import FEE_CAP, GENESIS
 from .stage04 import DirectPinnedDiscovery, INPUTS, POLICY
 
 AUTHORIZATION_LIMIT = 100
+LOGGER = logging.getLogger(__name__)
 SCRIPT = Path(__file__).resolve().parents[1] / "contracts/payment/judge-checkout.mjs"
 SPONSOR_POLICY = SponsorPolicy(revision="judge-testnet-v1", sponsor=SPONSOR, max_fee_microccd=FEE_CAP)
 ADDRESS = re.compile(r"[1-9A-HJ-NP-Za-km-z]{50}")
@@ -89,7 +92,7 @@ def run_node(action: str, terms: dict):
         raise HTTPException(503, "Concordium Testnet checkout is temporarily unavailable.") from None
 
 
-def configured_checkout(store):
+def configured_checkout(store, read_card: Callable[[str], bytes]):
     seed = os.getenv("TRUSTMESH_JUDGE_SPONSOR_SIGN_KEY")
     if not seed:
         return None
@@ -97,7 +100,8 @@ def configured_checkout(store):
         raise ValueError("Testnet checkout requires a valid sponsor key and persistent PostgreSQL.")
     discovery = DirectPinnedDiscovery(
         IdentityPin(token_id=1980, provider_origin=ORIGIN, owner=RECIPIENT, recipient=RECIPIENT),
-        read_finalized_agent,
+        partial(read_finalized_agent, retry_transient=True),
+        read_card=read_card,
     )
     return judge_router(
         store, seed, lambda: discovery.verify(BADGE),
@@ -200,7 +204,11 @@ def judge_router(
     def verified_provider():
         try:
             return provider_reader()
-        except IdentityRejected:
+        except IdentityUnavailable as exc:
+            LOGGER.warning("Checkout provider verification unavailable: %s", exc)
+            raise HTTPException(503, str(exc)) from None
+        except IdentityRejected as exc:
+            LOGGER.warning("Checkout provider verification rejected: %s", exc)
             raise HTTPException(409, "The provider badge, Agent Card or registered payee could not be verified.") from None
 
     def response(data):

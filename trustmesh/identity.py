@@ -42,6 +42,10 @@ class FinalizedAgent(Record):
     card_sha256: Digest | None
 
 
+class IdentityUnavailable(IdentityRejected):
+    """A required identity source could not be reached or read."""
+
+
 def badge_for(token_id: int) -> str:
     # CIS-2 token address: version, ULEB128(12802), ULEB128(0), and little-endian u64.
     payload = bytes((2, 0x82, 0x64, 0)) + token_id.to_bytes(8, "little")
@@ -90,11 +94,15 @@ def fetch_bytes(url: str, *, params: dict[str, str] | None = None) -> bytes:
 
 
 class ConcordiumDiscovery:
-    def __init__(self, pin: IdentityPin, read_finalized: Callable[[int], FinalizedAgent]):
+    def __init__(
+        self, pin: IdentityPin, read_finalized: Callable[[int], FinalizedAgent],
+        *, read_card: Callable[[str], bytes] | None = None,
+    ):
         if not clean_https(pin.provider_origin) or pin.provider_origin.path != "/":
             raise ValueError("configure the exact HTTPS provider origin")
         self.pin = pin
         self.read_finalized = read_finalized
+        self.read_card = read_card
 
     def discover(self) -> str:
         # Direct hosted badge lookup for the single configured provider. Skip remote card fetching.
@@ -123,8 +131,12 @@ class ConcordiumDiscovery:
             or agent.card_uri.path != card_path(agent.card_sha256)
         ):
             raise IdentityRejected("anchored card URL is outside its configured origin or release path")
-        card = fetch_bytes(str(agent.card_uri))
-        if hashlib.sha256(card).hexdigest() != agent.card_sha256:
+        try:
+            card = (self.read_card(agent.card_sha256) if self.read_card is not None
+                    else fetch_bytes(str(agent.card_uri)))
+        except OSError as exc:
+            raise IdentityUnavailable("The provider's anchored Agent Card could not be read.") from exc
+        if len(card) > MAX_RESPONSE_BYTES or hashlib.sha256(card).hexdigest() != agent.card_sha256:
             raise IdentityRejected("card digest mismatch")
         rpc_url = HttpUrl(f"{str(self.pin.provider_origin).rstrip('/')}{RPC_PATH}")
         require_card_binding(card, self.pin, rpc_url)
