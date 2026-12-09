@@ -3,11 +3,10 @@ const byId = id => document.getElementById(id);
 const result = byId("result");
 const conditions = byId("conditions");
 const error = byId("error");
-let token = sessionStorage.getItem("trustmesh-judge-invite");
+let token;
 let item;
 let account;
 let wallet;
-let invited;
 let busy = false;
 let polling;
 let revision = 0;
@@ -42,14 +41,19 @@ const money = amount => (amount / 1e6).toLocaleString("en", {
 }) + " test CCD";
 
 async function api(path, body) {
+  const connection = revision;
   const response = await fetch("/judge-api/" + path, {
     cache: "no-store",
-    headers: {Authorization: "Bearer " + token, "Content-Type": "application/json"},
+    headers: {"Content-Type": "application/json", ...(token && {Authorization: "Bearer " + token})},
     ...(body === undefined ? {} : {method: "POST", body: JSON.stringify(body)}),
   });
   const data = await response.json().catch(() => ({}));
+  if (connection !== revision) throw new Error("The wallet connection changed. Reconnect to continue.");
   if (!response.ok) {
-    if (response.status === 404 && path === "checkout") throw new Error("Judge checkout is currently unavailable.");
+    if (response.status === 401 && token) disconnect();
+    if (response.status === 404 && (path === "checkout" || path === "wallet/challenge")) {
+      throw new Error("Testnet checkout is currently unavailable.");
+    }
     throw new Error(typeof data.detail === "string" ? data.detail : "Checkout is temporarily unavailable.");
   }
   return data;
@@ -66,14 +70,14 @@ function render() {
   if (state === "new" || state === "expired") return;
   result.append(
     content("h3", "Verified provider and quote"),
-    content("p", "Price " + money(item.price_microccd) + " · Spending cap " + money(item.cap_microccd)),
+    content("p", "Price " + money(item.price_microccd) + " � Spending cap " + money(item.cap_microccd)),
     content("p", "Buyer wallet " + item.buyer),
     content("p", "Registry-verified payee " + item.payee),
     content("p", "Provider badge " + item.badge),
     content("p", "Agent Card SHA-256 " + item.card_sha256),
     content("p", "Quote SHA-256 " + item.quote_sha256),
   );
-  const canApprove = account === invited && Date.now() / 1000 < item.expiry - 10;
+  const canApprove = account === item.buyer && Date.now() / 1000 < item.expiry - 10;
   if (state === "review") {
     result.append(
       content("p", "Sponsor fee estimate threshold " + money(item.fee_threshold_microccd)),
@@ -88,7 +92,7 @@ function render() {
   if (state === "pending") {
     result.append(
       content("h3", "Waiting for finalized payment"),
-      content("p", "You can reopen this checkout with your invitation to recover the report and receipt."),
+      content("p", "Reconnect the same Testnet wallet to recover the report and receipt."),
       action("Check for finality", recover),
     );
     if (canApprove && !submittedHash) result.append(action("Reopen wallet approval", approve));
@@ -103,7 +107,7 @@ function render() {
   explorer.href = "https://ccdexplorer.io/testnet/transaction/" + item.receipt.tx_hash;
   explorer.rel = "noopener noreferrer";
   result.append(
-    content("h3", "Westlands café report"),
+    content("h3", "Westlands caf� report"),
     content("p", item.report.limitation),
     ...item.report.indicators.map(line => content("p", line)),
     content("p", item.report.assessment),
@@ -119,7 +123,7 @@ function render() {
 async function run(operation) {
   if (busy) return;
   busy = true;
-  byId("access-form").inert = byId("checkout").inert = true;
+  byId("checkout").inert = true;
   message("");
   try {
     await operation();
@@ -127,18 +131,13 @@ async function run(operation) {
     message(problem.message);
   } finally {
     busy = false;
-    byId("access-form").inert = byId("checkout").inert = false;
+    byId("checkout").inert = false;
     render();
   }
 }
 
 async function reopen() {
   item = await api("checkout");
-  invited = item.invited_wallet;
-  sessionStorage.setItem("trustmesh-judge-invite", token);
-  byId("invitation").value = "";
-  byId("access").hidden = true;
-  byId("checkout").hidden = false;
   if (item.state === "pending") await recover();
 }
 
@@ -147,9 +146,9 @@ async function recover() {
 }
 
 async function approve() {
-  if (!wallet || account !== invited) throw new Error("Connect your invited wallet first.");
-  if ((await wallet.getSelectedChain())?.toLowerCase() !== GENESIS || account !== invited) {
-    throw new Error("Select Concordium Testnet and reconnect your invited wallet.");
+  if (!wallet || account !== item?.buyer) throw new Error("Connect your buyer wallet first.");
+  if ((await wallet.getSelectedChain())?.toLowerCase() !== GENESIS || account !== item?.buyer) {
+    throw new Error("Select Concordium Testnet and reconnect your buyer wallet.");
   }
   const selected = account;
   const connection = revision;
@@ -166,8 +165,11 @@ async function approve() {
     throw new Error("The wallet transaction differs from the reviewed quote.");
   }
   try {
-    submittedHash = await wallet.sendSponsoredTransaction(AccountAddress.fromBase58(selected), tx);
+    const hash = await wallet.sendSponsoredTransaction(AccountAddress.fromBase58(selected), tx);
+    if (connection !== revision) return;
+    submittedHash = hash;
   } catch {
+    if (connection !== revision) return;
     throw new Error("The wallet returned no transaction hash. TrustMesh will keep checking for finality.");
   }
   await recover();
@@ -176,7 +178,10 @@ async function approve() {
 function disconnect() {
   revision += 1;
   account = undefined;
-  status("Reconnect your invited wallet on Concordium Testnet.");
+  token = undefined;
+  item = undefined;
+  submittedHash = undefined;
+  status("Connect your wallet on Concordium Testnet.");
   render();
 }
 
@@ -188,29 +193,28 @@ function bindWallet(provider) {
   }
 }
 
-byId("access-form").addEventListener("submit", event => {
-  event.preventDefault();
-  token = byId("invitation").value.trim();
-  run(reopen);
-});
-
 byId("connect").addEventListener("click", () => run(async () => {
   const provider = window.concordium;
-  if (!provider || typeof provider.sendSponsoredTransaction !== "function") {
+  if (!provider || typeof provider.sendSponsoredTransaction !== "function" || typeof provider.signMessage !== "function") {
     throw new Error("Open checkout with Concordium Wallet for Web enabled.");
   }
   bindWallet(provider);
+  disconnect();
   const selected = await wallet.requestAccounts();
+  const connection = revision;
   if ((await wallet.getSelectedChain())?.toLowerCase() !== GENESIS) {
-    disconnect();
     throw new Error("Switch your wallet to Concordium Testnet.");
   }
-  if (selected?.length !== 1 || selected[0] !== invited) {
-    disconnect();
-    throw new Error("Select only the wallet registered for this invitation.");
-  }
+  if (selected?.length !== 1) throw new Error("Select one Testnet buyer account.");
+  const challenge = await api("wallet/challenge", {account: selected[0], genesis: GENESIS});
+  status("Approve the wallet verification message to continue.");
+  const signature = await wallet.signMessage(selected[0], challenge.message);
+  if (connection !== revision) return;
+  const session = await api("wallet/session", {challenge: challenge.challenge, signature});
+  token = session.token;
   account = selected[0];
-  status("Connected to Concordium Testnet · " + account);
+  status("Connected to Concordium Testnet " + account);
+  await reopen();
 }));
 
 conditions.addEventListener("submit", event => {
@@ -228,4 +232,4 @@ conditions.addEventListener("submit", event => {
   });
 });
 
-if (token) run(reopen);
+render();

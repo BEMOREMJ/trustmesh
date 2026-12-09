@@ -1,5 +1,4 @@
 from concurrent.futures import ThreadPoolExecutor
-from hashlib import sha256
 
 import pytest
 from fastapi import FastAPI
@@ -11,8 +10,7 @@ from trustmesh.purchase_api import PAYER, PRICE, RECIPIENT, SPONSOR
 from trustmesh.sponsor_first import fixture_provider
 from trustmesh.store import Store
 
-TOKEN = "judge-test-invitation-" + "a" * 32
-OTHER = "judge-test-invitation-" + "b" * 32
+SIGNATURE = {"0": {"0": "a" * 128}}
 BUYER2 = "4" * 50
 CONDITIONS = {"account": PAYER, "genesis": judge.GENESIS, "service": SERVICE,
               "cap_microccd": 150_000, "disclosure_allowed": True}
@@ -20,13 +18,18 @@ CONDITIONS = {"account": PAYER, "genesis": judge.GENESIS, "service": SERVICE,
 
 class Node:
     calls = None
+    proofs = None
     fee = 7_000_000
     evidence = None
 
     def __init__(self):
         self.calls = []
+        self.proofs = []
 
     def __call__(self, action, terms):
+        if action == "verify_wallet":
+            self.proofs.append(terms)
+            return terms["signature"] == SIGNATURE
         self.calls.append(action)
         if action == "estimate":
             assert terms["amount"] == PRICE and terms["payee"] == RECIPIENT
@@ -41,7 +44,6 @@ class Node:
 def checkout(tmp_path):
     store = Store(tmp_path / "judges.sqlite")
     node = Node()
-    config = {PAYER: sha256(TOKEN.encode()).hexdigest(), BUYER2: sha256(OTHER.encode()).hexdigest()}
     provider = fixture_provider()
     controls = {"provider": provider}
     def verify():
@@ -49,12 +51,24 @@ def checkout(tmp_path):
             raise IdentityRejected("revoked")
         return controls["provider"]
 
-    def create():
+    def create(account=PAYER):
         app = FastAPI()
-        app.include_router(judge.judge_router(store, config, "unused seed", verify, node))
-        return TestClient(app, headers={"Authorization": f"Bearer {TOKEN}"}, base_url="http://testserver/judge-api")
+        app.include_router(judge.judge_router(store, "unused seed", verify, node))
+        client = TestClient(app, base_url="http://testserver/judge-api")
+        if account is not None:
+            challenge = wallet_challenge(client, account)
+            session = client.post("/wallet/session", json={"challenge": challenge["challenge"], "signature": SIGNATURE})
+            assert session.status_code == 200
+            client.headers["Authorization"] = "Bearer " + session.json()["token"]
+        return client
 
     return create(), node, controls, create
+
+
+def wallet_challenge(client, account):
+    response = client.post("/wallet/challenge", json={"account": account, "genesis": judge.GENESIS})
+    assert response.status_code == 200
+    return response.json()
 
 
 def prepare(client, **changes):
@@ -65,7 +79,26 @@ def approve(client, purchase):
     return client.post("/authorize", json={"quote_sha256": purchase["quote_sha256"]})
 
 
-def test_judge_invitation_and_pre_sign_conditions(checkout):
+def test_public_wallet_challenge_checks_signature_expiry_and_replay(checkout, monkeypatch):
+    _, node, _, create = checkout
+    client = create(None)
+    challenge = wallet_challenge(client, PAYER)
+    assert challenge["challenge"] in challenge["message"]
+    assert client.get("/checkout", headers={"Authorization": "Bearer " + challenge["challenge"]}).status_code == 401
+    payload = {"challenge": challenge["challenge"], "signature": {"0": {"0": "b" * 128}}}
+    assert client.post("/wallet/session", json=payload).status_code == 401
+    payload["signature"] = SIGNATURE
+    assert client.post("/wallet/session", json=payload).status_code == 200
+    assert node.proofs[-1]["buyer"] == PAYER
+    assert client.post("/wallet/session", json=payload).status_code == 401
+    payload["challenge"] = wallet_challenge(client, BUYER2)["challenge"]
+    expired = judge.clock() + judge.CHALLENGE_TTL
+    monkeypatch.setattr(judge, "clock", lambda: expired)
+    assert client.post("/wallet/session", json=payload).status_code == 401
+    assert node.calls == []
+
+
+def test_wallet_session_and_pre_sign_conditions(checkout):
     client, node, controls, _ = checkout
     assert client.get("/checkout", headers={"Authorization": "Bearer invalid"}).status_code == 401
     assert prepare(client, account=BUYER2).status_code == 403
@@ -96,12 +129,12 @@ def test_fee_threshold_and_authorization_replay(checkout):
 
 
 def test_durable_limit_across_buyers(checkout, monkeypatch):
-    client, node, _, _ = checkout
+    client, node, _, create = checkout
     monkeypatch.setattr(judge, "AUTHORIZATION_LIMIT", 1)
     assert approve(client, prepare(client).json()).status_code == 200
-    headers = {"Authorization": "Bearer " + OTHER}
-    purchase = client.post("/quote", headers=headers, json={**CONDITIONS, "account": BUYER2}).json()
-    blocked = client.post("/authorize", headers=headers, json={"quote_sha256": purchase["quote_sha256"]})
+    other = create(BUYER2)
+    purchase = prepare(other, account=BUYER2).json()
+    blocked = approve(other, purchase)
     assert blocked.status_code == 409
     assert node.calls.count("sign") == 1
 

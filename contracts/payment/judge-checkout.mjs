@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import {
   AccountAddress, BlockHash, CcdAmount, SequenceNumber, TransactionExpiry, TransactionHash,
   buildBasicAccountSigner, convertEnergyToMicroCcd,
+  verifyMessageSignature,
 } from '@concordium/web-sdk';
 import { ConcordiumGRPCNodeClient, credentials } from '@concordium/web-sdk/nodejs';
 import { AccountTransactionV1, Payload, Transaction } from '@concordium/web-sdk/transactions';
@@ -23,6 +24,9 @@ export function unsignedTransfer(terms) {
 const bodyDigest = tx => hex(AccountTransactionV1.signDigest(Transaction.preFinalized(tx)));
 const feeUnits = amount => amount.microCcdAmount;
 const fromProto = address => AccountAddress.fromBuffer(address.value).toString();
+const credentialKeys = info => info.accountCredentials[0]?.value?.contents?.credentialPublicKeys;
+const supportedAccount = (address, info) => info.accountAddress.toString() === address &&
+  info.accountThreshold === 1 && credentialKeys(info)?.threshold === 1 && credentialKeys(info).keys[0];
 
 export function matchesBody(item, tx) {
   if (item.blockItem.oneofKind !== 'accountTransactionV1') return false;
@@ -52,10 +56,7 @@ async function estimate(node, scope, terms) {
     node.getBlockChainParameters(block), node.getAccountInfo(buyer, block),
     node.getAccountInfo(sponsor, block), node.getNextAccountNonce(buyer),
   ]);
-  const key = info => info.accountCredentials[0]?.value?.contents?.credentialPublicKeys;
-  const supported = (address, info) => info.accountAddress.toString() === address &&
-    info.accountThreshold === 1 && key(info)?.threshold === 1 && key(info).keys[0];
-  if (!supported(terms.buyer, buyerInfo) || !supported(terms.sponsor, sponsorInfo)) {
+  if (!supportedAccount(terms.buyer, buyerInfo) || !supportedAccount(terms.sponsor, sponsorInfo)) {
     return { problem: 'wallet_shape' };
   }
   if (!next.allFinal || next.nonce.value !== buyerInfo.accountNonce.value) {
@@ -68,9 +69,26 @@ async function estimate(node, scope, terms) {
   if (feeUnits(buyerInfo.accountAvailableBalance) < BigInt(terms.amount) ||
       feeUnits(sponsorInfo.accountAvailableBalance) < fee) return { problem: 'balance' };
   return {
-    nonce, body: bodyDigest(tx), fee: Number(fee), sponsor_key: key(sponsorInfo).keys[0].verifyKey,
+    nonce, body: bodyDigest(tx), fee: Number(fee), sponsor_key: credentialKeys(sponsorInfo).keys[0].verifyKey,
     height: scope.lastFinalizedBlockHeight.toString(),
   };
+}
+
+export async function verifyWallet(node, block, { buyer, message, signature }) {
+  let account;
+  try {
+    account = AccountAddress.fromBase58(buyer);
+  } catch {
+    return false;
+  }
+  let info;
+  try {
+    info = await node.getAccountInfo(account, block);
+  } catch (error) {
+    if (error.code === 5 || error.code === 'NOT_FOUND') return false;
+    throw error;
+  }
+  return Boolean(supportedAccount(buyer, info) && await verifyMessageSignature(message, signature, info));
 }
 
 export async function sign(terms) {
@@ -173,6 +191,7 @@ async function main() {
   );
   const scope = await node.getConsensusStatus();
   if (BlockHash.toHexString(scope.genesisBlock) !== GENESIS) throw new Error('Expected Concordium Testnet');
+  if (action === 'verify_wallet') return verifyWallet(node, scope.lastFinalizedBlock, terms);
   if (action === 'estimate') return estimate(node, scope, terms);
   if (action === 'recover') return recover(node, scope, terms);
   throw new Error('Unexpected checkout action');
