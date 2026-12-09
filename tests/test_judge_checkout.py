@@ -1,4 +1,7 @@
+import os
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -6,11 +9,13 @@ from fastapi.testclient import TestClient
 
 from trustmesh import judge_checkout as judge
 from trustmesh.contracts import IdentityRejected, SERVICE
+from trustmesh.provider_store import PostgresProviderStore
 from trustmesh.purchase_api import PAYER, PRICE, RECIPIENT, SPONSOR
 from trustmesh.sponsor_first import fixture_provider
 from trustmesh.store import Store
 
 SIGNATURE = {"0": {"0": "a" * 128}}
+POSTGRES_TEST_URL = os.getenv("TRUSTMESH_TEST_PROVIDER_DATABASE_URL")
 BUYER2 = "4" * 50
 CONDITIONS = {"account": PAYER, "genesis": judge.GENESIS, "service": SERVICE,
               "cap_microccd": 150_000, "disclosure_allowed": True}
@@ -44,9 +49,35 @@ class Node:
         return self.evidence
 
 
+@pytest.fixture(params=["sqlite", "postgres"] if POSTGRES_TEST_URL else ["sqlite"])
+def judge_store(tmp_path, request):
+    if request.param == "sqlite":
+        yield Store(tmp_path / "judges.sqlite")
+        return
+
+    import psycopg
+    from psycopg import sql
+
+    schema = sql.Identifier(f"test_judge_{uuid4().hex}")
+
+    class IsolatedStore(PostgresProviderStore):
+        @contextmanager
+        def transaction(self):
+            with super().transaction() as db:
+                db.connection.execute(sql.SQL("SET LOCAL search_path TO {}").format(schema))
+                yield db
+
+    with psycopg.connect(POSTGRES_TEST_URL, autocommit=True) as connection:
+        connection.execute(sql.SQL("CREATE SCHEMA {}").format(schema))
+        try:
+            yield IsolatedStore(POSTGRES_TEST_URL)
+        finally:
+            connection.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(schema))
+
+
 @pytest.fixture
-def checkout(tmp_path):
-    store = Store(tmp_path / "judges.sqlite")
+def checkout(judge_store):
+    store = judge_store
     node = Node()
     provider = fixture_provider()
     controls = {"provider": provider}

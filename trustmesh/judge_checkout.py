@@ -163,7 +163,7 @@ def judge_router(
 ) -> APIRouter:
     with store.transaction() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS judge_checkouts (
-            buyer TEXT PRIMARY KEY, payment TEXT NOT NULL, authorization TEXT,
+            buyer TEXT PRIMARY KEY, payment TEXT NOT NULL, "authorization" TEXT,
             body TEXT, nonce TEXT, start_height TEXT, fee_estimate INTEGER,
             tx_hash TEXT UNIQUE, receipt TEXT, report TEXT, report_sha256 TEXT,
             authorization_expired INTEGER NOT NULL DEFAULT 0
@@ -275,7 +275,7 @@ def judge_router(
             if not row or not row["authorization"] or row["authorization_expired"]:
                 db.execute("""INSERT INTO judge_checkouts (buyer, payment) VALUES (?, ?)
                     ON CONFLICT(buyer) DO UPDATE SET payment = excluded.payment,
-                    authorization = NULL, body = NULL, nonce = NULL, start_height = NULL, fee_estimate = NULL,
+                    "authorization" = NULL, body = NULL, nonce = NULL, start_height = NULL, fee_estimate = NULL,
                     authorization_expired = 0""", (buyer, payment.model_dump_json()))
             return response(snapshot(load(db, buyer)))
 
@@ -347,7 +347,7 @@ def judge_router(
                        (str(payment.attempt_id), buyer, estimate.body))
             authorization = node("sign", {**terms, **estimate.model_dump(), "seed": seed})
             db.execute("""UPDATE judge_checkouts
-                SET authorization = ?, body = ?, nonce = ?, start_height = ?, fee_estimate = ? WHERE buyer = ?""",
+                SET "authorization" = ?, body = ?, nonce = ?, start_height = ?, fee_estimate = ? WHERE buyer = ?""",
                 (json.dumps(authorization), estimate.body, estimate.nonce, estimate.height,
                  estimate.observed_fee_upper, buyer))
             return authorization_response(load(db, buyer))
